@@ -1,0 +1,43 @@
+name: wechat-mall
+
+services:
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    container_name: wechat-mall-server
+    restart: unless-stopped
+    env_file:
+      - ./server/.env
+    environment:
+      AUTO_SEED: ${AUTO_SEED:-false}
+    ports:
+      - "127.0.0.1:${SERVER_PORT:-3001}:3001"
+    volumes:
+      - ./deploy/data/prisma:/app/prisma
+      - ./deploy/data/uploads:/app/uploads
+      - ${WECHAT_CERTS_DIR:-./deploy/certs}:/etc/wechat-certs:ro
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3001/api/health').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 15s
+      retries: 3
+
+  admin:
+    build:
+      context: ./admin
+      dockerfile: Dockerfile
+    container_name: wechat-mall-admin
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "${ADMIN_HTTP_PORT:-8080}:80"

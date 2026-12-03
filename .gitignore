@@ -13,3 +13,5 @@ admin/dist/
 *.tsbuildinfo
 project.private.config.json
 .DS_Store
+deploy/data/
+deploy/certs/

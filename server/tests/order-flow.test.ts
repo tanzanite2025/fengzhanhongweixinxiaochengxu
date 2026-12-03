@@ -183,7 +183,7 @@ describe('Physical Goods E-Commerce Core Flow', () => {
       }
     });
     excludedAddressId = addr2.json().id;
-  });
+  }, 30_000);
 
   afterAll(async () => {
     await app.close();

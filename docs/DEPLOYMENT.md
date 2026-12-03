@@ -92,7 +92,38 @@ WECHAT_PAY_NOTIFY_URL=https://shop.example.com/api/wechat/pay-notify
 WECHAT_REFUND_NOTIFY_URL=https://shop.example.com/api/wechat/refund-notify
 ```
 
-### 3. 构建与进程守护
+### 3. 方式 A：Docker Compose 一键部署（推荐，配合 GitHub 拉取）
+
+仓库根目录已内置 `docker-compose.yml`、[server/Dockerfile](../server/Dockerfile)、[admin/Dockerfile](../admin/Dockerfile) 及宿主机 Nginx HTTPS 示例 [deploy/nginx-host-ssl.conf.example](../deploy/nginx-host-ssl.conf.example)。
+
+```bash
+# 1. 服务器克隆代码（后续更新直接 git pull）
+git clone https://github.com/tanzanite2025/fengzhanhongweixinxiaochengxu.git
+cd fengzhanhongweixinxiaochengxu
+
+# 2. 准备微信证书目录与持久化目录（绝对不要传到 GitHub 或打进镜像）
+mkdir -p deploy/data/prisma deploy/data/uploads deploy/certs
+# 将 apiclient_key.pem、pub_key.pem 等放到 deploy/certs/（容器内统一挂载至 /etc/wechat-certs/）
+
+# 3. 复制并修改生产环境变量（使用容器内 SQLite 路径或外部 PostgreSQL/MySQL）
+cp server/.env.example server/.env
+# 若在容器内使用 SQLite，请将 server/.env 中 DATABASE_URL 设为：
+# DATABASE_URL="file:/app/prisma/prod.db"
+# 并将 NODE_ENV=production、WECHAT_MODE=live 及微信证书路径（/etc/wechat-certs/...）填写完整
+
+# 4. 首次启动并初始化管理员与基础商品/运费模板（SEED_ADMIN_PASSWORD 可在 server/.env 指定）
+AUTO_SEED=true docker compose up -d --build
+
+# 5. 后续代码更新平滑上线
+git pull
+docker compose up -d --build
+```
+
+- 宿主机若装有 1Panel / 宝塔 / Nginx 管理 HTTPS 证书，直接参考 [deploy/nginx-host-ssl.conf.example](../deploy/nginx-host-ssl.conf.example) 将 `https://shop.example.com` 代理到本机 `127.0.0.1:8080`（管理后台）与 `127.0.0.1:3001`（API 与回调）即可；若宿主机未安装 Nginx，也可将 `ADMIN_HTTP_PORT=80` 映射对外。
+
+---
+
+### 4. 方式 B：裸机 PM2 + Nginx 构建部署
 ```bash
 # 构建后端
 cd server
@@ -101,8 +132,8 @@ npx prisma generate
 npx prisma db push
 npm run build
 # 首次上线初始化管理员（请修改默认密码）
-SEED_ADMIN_PASSWORD="你的强密码" npm run prisma:seed
-pm2 start dist/server.js --name wechat-mall-api
+SEED_ADMIN_PASSWORD="你的强密码" npm run prisma:seed:js
+pm2 start dist/src/server.js --name wechat-mall-api
 
 # 构建管理后台静态文件
 cd ../admin
@@ -110,7 +141,7 @@ npm ci
 npm run build
 ```
 
-### 4. Nginx HTTPS 反向代理示例
+### 5. 裸机 Nginx HTTPS 反向代理示例
 ```nginx
 server {
     listen 443 ssl http2;
@@ -118,6 +149,8 @@ server {
 
     ssl_certificate     /etc/nginx/ssl/shop.example.com.pem;
     ssl_certificate_key /etc/nginx/ssl/shop.example.com.key;
+
+    client_max_body_size 10m;
 
     # 管理后台静态资源（建议仅内网/VPN或指定IP访问，或独立子域名）
     location / {
