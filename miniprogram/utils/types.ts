@@ -10,6 +10,8 @@ export interface ProductSkuDto {
   specName: string;
   specImageUrl: string | null;
   priceCents: number;
+  effectivePriceCents?: number;
+  priceLabel?: string | null;
   originalPriceCents: number | null;
   stock: number;
   isActive: boolean;
@@ -48,6 +50,8 @@ export interface CartItemDto {
     specName: string;
     specImageUrl: string | null;
     priceCents: number;
+    effectivePriceCents?: number;
+    priceLabel?: string | null;
     stock: number;
   };
   product: {
@@ -112,4 +116,35 @@ export interface OrderDto {
   createdAt: string;
   items: OrderItemDto[];
   afterSales?: AfterSaleDto[];
+}
+
+export interface ClaimableCouponDto {
+  id: number;
+  title: string;
+  couponKind: 'GENERAL' | 'NEW_CUSTOMER';
+  discountType: 'AMOUNT_OFF' | 'PERCENT_OFF';
+  minOrderCents: number;
+  discountAmountCents: number | null;
+  discountBps: number | null;
+  applicableProductIds?: number[];
+  claimedCount: number;
+  perUserLimit: number;
+  canClaim: boolean;
+}
+
+export interface UserCouponDto {
+  id: number;
+  status: string;
+  validUntil: string;
+  usableForOrder?: boolean;
+  template: {
+    id: number;
+    title: string;
+    couponKind: string;
+    discountType: string;
+    minOrderCents: number;
+    discountAmountCents: number | null;
+    discountBps: number | null;
+    applicableProductIds?: number[];
+  };
 }

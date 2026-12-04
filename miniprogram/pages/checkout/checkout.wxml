@@ -27,12 +27,28 @@
 
   <view class="card">
     <view class="fee-row">
-      <text class="muted">商品金额</text>
+      <text class="muted">商品金额（折后）</text>
       <text>¥{{itemsAmountText}}</text>
+    </view>
+    <view wx:if="{{memberDiscountText}}" class="fee-row">
+      <text class="muted">会员优惠</text>
+      <text class="price">-¥{{memberDiscountText}}</text>
+    </view>
+    <view wx:if="{{activityDiscountText}}" class="fee-row">
+      <text class="muted">活动折扣</text>
+      <text class="price">-¥{{activityDiscountText}}</text>
+    </view>
+    <view class="fee-row" bindtap="onPickCoupon">
+      <text class="muted">优惠券</text>
+      <text class="{{couponDiscountText ? 'price' : 'muted'}}">{{selectedCouponLabel}} ></text>
     </view>
     <view class="fee-row">
       <text class="muted">运费</text>
       <text>¥{{shippingFeeText}}</text>
+    </view>
+    <view wx:if="{{memberGrowthTip}}" class="fee-row">
+      <text class="muted">会员成长</text>
+      <text class="muted">{{memberGrowthTip}}</text>
     </view>
     <view class="remark-row">
       <text class="muted">买家留言</text>

@@ -19,14 +19,16 @@ const lineItemSchema = z.object({
 
 const previewBody = z.object({
   addressId: z.number().int().positive(),
-  items: z.array(lineItemSchema).min(1)
+  items: z.array(lineItemSchema).min(1),
+  userCouponId: z.number().int().positive().nullable().optional()
 });
 
 const createOrderBody = z.object({
   addressId: z.number().int().positive(),
   items: z.array(lineItemSchema).min(1),
   fromCart: z.boolean().default(false),
-  buyerRemark: z.string().max(200).optional()
+  buyerRemark: z.string().max(200).optional(),
+  userCouponId: z.number().int().positive().nullable().optional()
 });
 
 const shipOrderBody = z.object({
@@ -54,7 +56,12 @@ export function registerOrderRoutes(
   app.post('/api/orders/preview', { preHandler: authService.requireUserAuth }, async (request) => {
     if (!request.authUserId) throw new CriticalError('authUserId missing');
     const body = previewBody.parse(request.body);
-    return orderService.previewOrder(request.authUserId, body.addressId, body.items);
+    return orderService.previewOrder(
+      request.authUserId,
+      body.addressId,
+      body.items,
+      body.userCouponId ?? undefined
+    );
   });
 
   // Storefront: create order (atomic stock lock)
@@ -66,7 +73,8 @@ export function registerOrderRoutes(
       addressId: body.addressId,
       items: body.items,
       fromCart: body.fromCart,
-      buyerRemark: body.buyerRemark
+      buyerRemark: body.buyerRemark,
+      userCouponId: body.userCouponId ?? undefined
     });
     return reply.status(201).send(created);
   });

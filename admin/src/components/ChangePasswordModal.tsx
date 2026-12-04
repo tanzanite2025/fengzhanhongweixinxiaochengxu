@@ -46,15 +46,15 @@ export function ChangePasswordModal({ onClose, onPasswordChanged }: ChangePasswo
         onSubmit={handleSubmit}
         className="w-full max-w-md rounded-[32px] bg-white p-8 shadow-2xl space-y-4"
       >
-        <h2 className="text-sm font-black">修改当前账号密码</h2>
+        <h2 className="admin-h2">修改当前账号密码</h2>
 
         {error && (
-          <div className="rounded-2xl bg-rose-500/10 px-4 py-3 text-xs font-semibold text-rose-600">
+          <div className="rounded-2xl bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-600">
             {error}
           </div>
         )}
         {success && (
-          <div className="rounded-2xl bg-emerald-500/10 px-4 py-3 text-xs font-semibold text-emerald-700">
+          <div className="rounded-2xl bg-emerald-500/10 px-4 py-3 text-sm font-medium text-emerald-700">
             密码修改成功，旧登录凭证已失效，请使用新密码重新登录。
           </div>
         )}
@@ -64,7 +64,7 @@ export function ChangePasswordModal({ onClose, onPasswordChanged }: ChangePasswo
           value={currentPassword}
           onChange={(e) => setCurrentPassword(e.target.value)}
           placeholder="当前密码"
-          className="w-full h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+          className="admin-input w-full h-12"
           required
           disabled={success}
         />
@@ -73,7 +73,7 @@ export function ChangePasswordModal({ onClose, onPasswordChanged }: ChangePasswo
           value={newPassword}
           onChange={(e) => setNewPassword(e.target.value)}
           placeholder="新密码（至少 8 位）"
-          className="w-full h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+          className="admin-input w-full h-12"
           required
           disabled={success}
         />
@@ -82,7 +82,7 @@ export function ChangePasswordModal({ onClose, onPasswordChanged }: ChangePasswo
           value={confirmPassword}
           onChange={(e) => setConfirmPassword(e.target.value)}
           placeholder="确认新密码"
-          className="w-full h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+          className="admin-input w-full h-12"
           required
           disabled={success}
         />
@@ -91,7 +91,7 @@ export function ChangePasswordModal({ onClose, onPasswordChanged }: ChangePasswo
           <button
             type="button"
             onClick={success ? onPasswordChanged : onClose}
-            className="rounded-full h-11 px-5 text-xs font-bold cursor-pointer"
+            className="admin-btn-secondary"
           >
             {success ? '重新登录' : '取消'}
           </button>
@@ -99,7 +99,7 @@ export function ChangePasswordModal({ onClose, onPasswordChanged }: ChangePasswo
             <button
               type="submit"
               disabled={submitting}
-              className="rounded-full h-11 px-6 bg-slate-900 text-white font-bold text-xs disabled:opacity-50 cursor-pointer"
+              className="admin-btn-primary"
             >
               {submitting ? '提交中...' : '确认修改'}
             </button>

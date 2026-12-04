@@ -1,18 +1,76 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
-  --font-mono: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-sans: "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, "Cascadia Mono", Consolas, Menlo, Monaco, monospace;
 }
 
 @layer base {
   html,
-  body,
+  body {
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    color: #0f172a;
+    -webkit-font-smoothing: antialiased;
+    font-style: normal;
+  }
+
   button,
   input,
   select,
   textarea {
-    font-family: var(--font-sans);
-    -webkit-font-smoothing: antialiased;
+    font-family: inherit;
+    font-style: normal;
+  }
+}
+
+@layer components {
+  .admin-page {
+    @apply flex flex-col gap-6;
+  }
+
+  .admin-header {
+    @apply rounded-[32px] border border-dashed border-slate-300 bg-slate-100/70 p-6;
+  }
+
+  .admin-h1 {
+    @apply text-xl font-bold tracking-tight text-slate-900;
+  }
+
+  .admin-subtitle {
+    @apply text-sm text-slate-500 mt-1;
+  }
+
+  .admin-card {
+    @apply rounded-[24px] border border-dashed border-slate-300 bg-white p-6;
+  }
+
+  .admin-h2 {
+    @apply text-base font-bold text-slate-900;
+  }
+
+  .admin-label {
+    @apply block text-xs font-bold text-slate-600 mb-1.5;
+  }
+
+  .admin-input {
+    @apply h-11 rounded-2xl border-none bg-slate-100 px-4 text-sm text-slate-900 placeholder:text-slate-400 outline-none focus:ring-2 focus:ring-slate-900/20;
+  }
+
+  .admin-btn-primary {
+    @apply rounded-full h-11 px-6 bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-50 cursor-pointer transition inline-flex items-center justify-center;
+  }
+
+  .admin-btn-secondary {
+    @apply rounded-full h-10 px-4 border border-slate-300 bg-white text-slate-700 text-sm font-bold hover:bg-slate-50 disabled:opacity-40 cursor-pointer transition inline-flex items-center justify-center;
+  }
+
+  .admin-btn-danger {
+    @apply rounded-full h-10 px-4 border border-rose-200 bg-white text-rose-600 text-sm font-bold hover:bg-rose-50 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer transition inline-flex items-center justify-center;
+  }
+
+  .admin-badge {
+    @apply rounded-full h-6 px-3 inline-flex items-center text-xs font-bold;
   }
 }

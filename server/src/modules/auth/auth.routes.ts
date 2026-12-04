@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { FastifyInstance } from 'fastify';
 import type { PrismaClient } from '@prisma/client';
@@ -5,6 +6,12 @@ import { z } from 'zod';
 import { AppError, CriticalError } from '../../lib/errors.js';
 import { parseStringArrayJson } from '../../lib/json.js';
 import { ALL_ADMIN_PERMISSIONS, AuthService } from './auth.service.js';
+
+const strongPasswordSchema = z
+  .string()
+  .min(8, '密码长度至少 8 位')
+  .max(64, '密码长度不能超过 64 位')
+  .regex(/^(?=.*[A-Za-z])(?=.*\d).+$/, '密码必须同时包含字母和数字');
 
 const wechatLoginBody = z.object({
   code: z.string().min(1, '登录 code 不能为空')
@@ -22,15 +29,24 @@ const adminLoginBody = z.object({
 
 const changePasswordBody = z.object({
   currentPassword: z.string().min(1, '请输入当前密码'),
-  newPassword: z.string().min(8, '新密码长度至少 8 位').max(64)
+  newPassword: strongPasswordSchema
+});
+
+const resetPasswordBody = z.object({
+  newPassword: strongPasswordSchema
 });
 
 const createAdminBody = z.object({
-  username: z.string().min(3).max(32),
-  password: z.string().min(8).max(64),
-  displayName: z.string().min(1).max(32),
+  username: z
+    .string()
+    .trim()
+    .min(3, '账号至少 3 位')
+    .max(32, '账号不能超过 32 位')
+    .regex(/^[a-zA-Z0-9_.-]+$/, '账号仅支持字母、数字、下划线或点'),
+  password: strongPasswordSchema,
+  displayName: z.string().trim().min(1, '请输入显示姓名').max(32),
   role: z.enum(['SUPER_ADMIN', 'OPERATOR']),
-  permissions: z.array(z.enum(ALL_ADMIN_PERMISSIONS)).min(1)
+  permissions: z.array(z.enum(ALL_ADMIN_PERMISSIONS)).min(1, '至少勾选一项权限')
 });
 
 const updatePermissionsBody = z.object({
@@ -83,6 +99,84 @@ export function registerAuthRoutes(
   app.post('/api/admin/auth/login', async (request) => {
     const body = adminLoginBody.parse(request.body);
     return authService.adminLogin(body.username, body.password);
+  });
+
+  // Web admin QR login: initiate temporary 5-minute session
+  app.post('/api/admin/auth/qr-login/init', async (_request, reply) => {
+    const scene = `LOGIN:${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+    const expiresAt = new Date(Date.now() + 5 * 60_000);
+    await prisma.adminWechatSession.create({
+      data: {
+        scene,
+        kind: 'WEB_LOGIN',
+        status: 'PENDING',
+        expiresAt
+      }
+    });
+    return reply.status(201).send({ scene, expiresAt: expiresAt.toISOString() });
+  });
+
+  // Web admin QR login: poll status without exposing user data
+  app.get('/api/admin/auth/qr-login/status', async (request) => {
+    const query = z.object({ scene: z.string().trim().min(1) }).parse(request.query);
+    const session = await prisma.adminWechatSession.findUnique({
+      where: { scene: query.scene }
+    });
+    if (!session || session.kind !== 'WEB_LOGIN') {
+      throw new AppError(404, 'QR_SESSION_NOT_FOUND', '扫码会话不存在');
+    }
+    const now = new Date();
+    if (session.status === 'PENDING' && session.expiresAt.getTime() <= now.getTime()) {
+      await prisma.adminWechatSession.update({
+        where: { id: session.id },
+        data: { status: 'EXPIRED' }
+      });
+      return { status: 'EXPIRED', expiresAt: session.expiresAt.toISOString() };
+    }
+    return { status: session.status, expiresAt: session.expiresAt.toISOString() };
+  });
+
+  // Web admin QR login: exchange confirmed session for ADMIN JWT (returns only { token, adminId })
+  app.post('/api/admin/auth/qr-login/exchange', async (request) => {
+    const body = z.object({ scene: z.string().trim().min(1) }).parse(request.body);
+    const now = new Date();
+
+    const admin = await prisma.$transaction(async (tx) => {
+      const claimed = await tx.adminWechatSession.updateMany({
+        where: {
+          scene: body.scene,
+          kind: 'WEB_LOGIN',
+          status: 'CONFIRMED',
+          expiresAt: { gt: now }
+        },
+        data: { status: 'CONSUMED' }
+      });
+      if (claimed.count !== 1) {
+        throw new AppError(400, 'QR_SESSION_INVALID', '二维码未授权、已失效或已被使用，请刷新重试');
+      }
+
+      const session = await tx.adminWechatSession.findUniqueOrThrow({
+        where: { scene: body.scene },
+        select: { targetAdminId: true, confirmedByUserId: true }
+      });
+      if (!session.targetAdminId || !session.confirmedByUserId) {
+        throw new AppError(400, 'QR_SESSION_INVALID', '扫码授权信息不完整');
+      }
+
+      const target = await tx.adminUser.findUnique({
+        where: { id: session.targetAdminId },
+        select: { id: true, passwordHash: true, isActive: true, boundUserId: true }
+      });
+      if (!target || !target.isActive) {
+        throw new AppError(403, 'ACCOUNT_DISABLED', '该操作员账号已被禁用或不存在');
+      }
+      if (target.boundUserId !== session.confirmedByUserId) {
+        throw new AppError(403, 'STAFF_BINDING_CHANGED', '微信绑定关系已变更，请重新扫码授权');
+      }
+      return target;
+    });
+
+    return authService.issueAdminToken(admin);
   });
 
   app.get(
@@ -147,6 +241,10 @@ export function registerAuthRoutes(
           role: true,
           permissions: true,
           isActive: true,
+          boundUserId: true,
+          boundWechatOpenId: true,
+          boundWechatNickname: true,
+          boundAt: true,
           createdAt: true
         }
       });
@@ -182,13 +280,112 @@ export function registerAuthRoutes(
           displayName: true,
           role: true,
           permissions: true,
-          isActive: true
+          isActive: true,
+          boundUserId: true,
+          boundWechatOpenId: true,
+          boundWechatNickname: true,
+          boundAt: true
         }
       });
       return reply.status(201).send({
         ...created,
         permissions: parseStringArrayJson(created.permissions, `AdminUser(${created.id}).permissions`)
       });
+    }
+  );
+
+  // Admin: reset operator password (invalidates previous tokens immediately via passwordFingerprint)
+  app.put(
+    '/api/admin/users/:id/reset-password',
+    { preHandler: authService.requireAdminPermission('admin_users:manage') },
+    async (request) => {
+      const params = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
+      const body = resetPasswordBody.parse(request.body);
+      const target = await prisma.adminUser.findUnique({ where: { id: params.id } });
+      if (!target) {
+        throw new AppError(404, 'ADMIN_NOT_FOUND', '管理员不存在');
+      }
+      const nextHash = await bcrypt.hash(body.newPassword, 10);
+      await prisma.adminUser.update({
+        where: { id: params.id },
+        data: { passwordHash: nextHash }
+      });
+      return { success: true };
+    }
+  );
+
+  // Admin: generate one-time 5-minute WeChat Mini Program binding token for an operator
+  app.post(
+    '/api/admin/users/:id/wechat-bind-token',
+    { preHandler: authService.requireAdminPermission('admin_users:manage') },
+    async (request, reply) => {
+      const params = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
+      const target = await prisma.adminUser.findUnique({
+        where: { id: params.id },
+        select: { id: true, username: true, displayName: true, isActive: true }
+      });
+      if (!target) {
+        throw new AppError(404, 'ADMIN_NOT_FOUND', '管理员不存在');
+      }
+      if (!target.isActive) {
+        throw new AppError(400, 'ACCOUNT_DISABLED', '已禁用的操作员不可生成微信绑定码');
+      }
+
+      const scene = `BIND:${crypto.randomBytes(6).toString('hex').toUpperCase()}`;
+      const expiresAt = new Date(Date.now() + 5 * 60_000);
+
+      await prisma.$transaction(async (tx) => {
+        await tx.adminWechatSession.updateMany({
+          where: { kind: 'BIND', targetAdminId: target.id, status: 'PENDING' },
+          data: { status: 'CANCELLED' }
+        });
+        await tx.adminWechatSession.create({
+          data: {
+            scene,
+            kind: 'BIND',
+            status: 'PENDING',
+            targetAdminId: target.id,
+            expiresAt
+          }
+        });
+      });
+
+      return reply.status(201).send({
+        scene,
+        expiresAt: expiresAt.toISOString(),
+        targetAdmin: { id: target.id, username: target.username, displayName: target.displayName }
+      });
+    }
+  );
+
+  // Admin: unbind WeChat from an operator
+  app.delete(
+    '/api/admin/users/:id/wechat-bind',
+    { preHandler: authService.requireAdminPermission('admin_users:manage') },
+    async (request) => {
+      const params = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
+      const target = await prisma.adminUser.findUnique({ where: { id: params.id } });
+      if (!target) {
+        throw new AppError(404, 'ADMIN_NOT_FOUND', '管理员不存在');
+      }
+
+      await prisma.$transaction(async (tx) => {
+        await tx.adminUser.update({
+          where: { id: params.id },
+          data: {
+            boundUserId: null,
+            boundWechatOpenId: null,
+            boundWechatNickname: null,
+            boundAt: null
+          }
+        });
+        await tx.adminWechatSession.updateMany({
+          where: { targetAdminId: params.id, status: { in: ['PENDING', 'CONFIRMED'] } },
+          data: { status: 'CANCELLED' }
+        });
+      });
+
+      return { success: true };
     }
   );
 

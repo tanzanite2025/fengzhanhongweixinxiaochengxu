@@ -38,6 +38,63 @@ async function seed(): Promise<void> {
     }
   });
 
+  await prisma.memberLevel.upsert({
+    where: { code: 'NORMAL' },
+    update: {
+      minCompletedOrders: 1,
+      minSpendCents: 0,
+      autoUpgradeEnabled: true,
+      description: '成功交易满 1 单自动成为普通会员（未交易客户为非会员）'
+    },
+    create: {
+      name: '普通会员',
+      code: 'NORMAL',
+      discountBps: 10000,
+      minCompletedOrders: 1,
+      minSpendCents: 0,
+      autoUpgradeEnabled: true,
+      description: '成功交易满 1 单自动成为普通会员（未交易客户为非会员）',
+      isDefault: true,
+      isActive: true,
+      sortOrder: 10
+    }
+  });
+
+  await prisma.memberLevel.upsert({
+    where: { code: 'VIP' },
+    update: {
+      minCompletedOrders: 3,
+      minSpendCents: 50000,
+      autoUpgradeEnabled: true,
+      description: '成功交易满 3 单且累计消费满 ¥500.00 自动晋级，全店享 9 折起'
+    },
+    create: {
+      name: 'VIP金卡会员',
+      code: 'VIP',
+      discountBps: 9000,
+      minCompletedOrders: 3,
+      minSpendCents: 50000,
+      autoUpgradeEnabled: true,
+      description: '成功交易满 3 单且累计消费满 ¥500.00 自动晋级，全店享 9 折起',
+      isDefault: false,
+      isActive: true,
+      sortOrder: 100
+    }
+  });
+
+  await prisma.pricingRuleConfig.upsert({
+    where: { id: 1 },
+    update: {},
+    create: {
+      id: 1,
+      itemVsMemberMode: 'LOWEST_ONLY',
+      couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+      discountOrderMode: 'PERCENT_THEN_AMOUNT',
+      couponPriorityOrder: JSON.stringify(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF']),
+      minPayRatioBps: 0
+    }
+  });
+
   const catTea = await prisma.category.upsert({
     where: { name: '精选茗茶' },
     update: {},

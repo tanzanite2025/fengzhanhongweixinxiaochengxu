@@ -401,7 +401,8 @@ describe('Physical Goods E-Commerce Core Flow', () => {
       }
     });
     expect(dupRes.statusCode).toBe(409);
-    expect(dupRes.json().code).toBe('DUPLICATE_RECORD');
+    expect(dupRes.json().code).toBe('SKU_CODE_EXISTS');
+    expect(dupRes.json().message).toContain('测试乌龙茶');
 
     // 3. Empty JSON body POST (cancel order) + paid-after-cancel auto refund reconciliation
     const createRes = await app.inject({
@@ -1027,5 +1028,1564 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     expect(cartOverflow.statusCode).toBe(400);
     expect(cartOverflow.json().code).toBe('MAX_CART_QUANTITY');
+  });
+
+  it('enforces promotions:manage RBAC, member pricing, single-item discount windows, new-customer coupons, 1-cent floor, and coupon release on cancel', async () => {
+    await prisma.productSku.update({ where: { id: skuId }, data: { stock: 20 } });
+    const nowMs = Date.now();
+    const hourAgo = new Date(nowMs - 3_600_000).toISOString();
+    const hourLater = new Date(nowMs + 3_600_000).toISOString();
+    const pastEnd = new Date(nowMs - 1_800_000).toISOString();
+
+    // 1. Fresh buyer login (guaranteed 0 orders -> eligible for NEW_CUSTOMER)
+    const freshLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/wechat-login',
+      payload: { code: 'fresh_promo_buyer' }
+    });
+    const freshToken = freshLogin.json().token as string;
+    const freshUserId = freshLogin.json().userId as number;
+
+    const freshAddrRes = await app.inject({
+      method: 'POST',
+      url: '/api/addresses',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: {
+        receiverName: '新客',
+        receiverPhone: '13800138999',
+        province: '广东省',
+        city: '广州市',
+        district: '天河区',
+        detailAddress: '体育西路88号',
+        isDefault: true
+      }
+    });
+    const freshAddressId = freshAddrRes.json().id as number;
+
+    // 2. RBAC: prodonly operator (without promotions:manage) must get 403
+    const opLoginRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/login',
+      payload: { username: 'prodonly', password: 'ProdPassword@1' }
+    });
+    const opForbidden = await app.inject({
+      method: 'GET',
+      url: '/api/admin/coupons',
+      headers: { authorization: `Bearer ${opLoginRes.json().token}` }
+    });
+    expect(opForbidden.statusCode).toBe(403);
+
+    // 3. Create VIP member level (9000 bps = 9折 -> 6000*0.9 = 5400) & assign to fresh buyer
+    const vipLevelRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/member-levels',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: '黄金会员',
+        code: 'GOLD_VIP',
+        discountBps: 9000,
+        isDefault: false,
+        isActive: true
+      }
+    });
+    expect(vipLevelRes.statusCode).toBe(201);
+    const vipLevelId = vipLevelRes.json().id as number;
+
+    const assignVipRes = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/members/${freshUserId}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { memberLevelId: vipLevelId }
+    });
+    expect(assignVipRes.statusCode).toBe(200);
+
+    // 4. Create expired single-item discount (must be ignored) and active 8.0-fold discount (4800 < 5400)
+    const skuRow = await prisma.productSku.findUniqueOrThrow({ where: { id: skuId } });
+    await app.inject({
+      method: 'POST',
+      url: '/api/admin/discount-activities',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '已过期活动',
+        startAt: new Date(nowMs - 7_200_000).toISOString(),
+        endAt: pastEnd,
+        stackWithMemberPrice: false,
+        items: [{ productId: skuRow.productId, skuId, discountType: 'FIXED_PRICE', discountPriceCents: 100 }]
+      }
+    });
+
+    const activeActRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/discount-activities',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '限时8折特惠',
+        startAt: hourAgo,
+        endAt: hourLater,
+        stackWithMemberPrice: false,
+        items: [{ productId: skuRow.productId, skuId, discountType: 'PERCENT_OFF', discountBps: 8000 }]
+      }
+    });
+    expect(activeActRes.statusCode).toBe(201);
+
+    // Public catalog with buyer auth shows effectivePriceCents = 4800 (8折 beats 9折 member price)
+    const prodDetailRes = await app.inject({
+      method: 'GET',
+      url: `/api/products/${skuRow.productId}`,
+      headers: { authorization: `Bearer ${freshToken}` }
+    });
+    expect(prodDetailRes.statusCode).toBe(200);
+    const pricedSku = prodDetailRes.json().skus.find((s: { id: number }) => s.id === skuId);
+    expect(pricedSku.effectivePriceCents).toBe(4800);
+    expect(pricedSku.appliedPriceRule).toBe('ACTIVITY_DISCOUNT');
+
+    // 5. Create NEW_CUSTOMER coupon (minOrder 4000, amount off 1500)
+    const newCouponTplRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/coupons',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '新客首单立减15元',
+        couponKind: 'NEW_CUSTOMER',
+        discountType: 'AMOUNT_OFF',
+        minOrderCents: 4000,
+        discountAmountCents: 1500,
+        totalStock: 10,
+        perUserLimit: 1,
+        receiveStartAt: hourAgo,
+        receiveEndAt: hourLater,
+        validType: 'DAYS_AFTER_CLAIM',
+        validDays: 7
+      }
+    });
+    expect(newCouponTplRes.statusCode).toBe(201);
+    const newCouponTplId = newCouponTplRes.json().id as number;
+
+    // Existing buyer (userToken already has orders) must be rejected from claiming NEW_CUSTOMER coupon
+    const oldBuyerClaim = await app.inject({
+      method: 'POST',
+      url: `/api/coupons/${newCouponTplId}/claim`,
+      headers: { authorization: `Bearer ${userToken}` }
+    });
+    expect(oldBuyerClaim.statusCode).toBe(400);
+    expect(oldBuyerClaim.json().code).toBe('NEW_CUSTOMER_ONLY');
+
+    // Fresh buyer claims NEW_CUSTOMER coupon once; second claim hits perUserLimit
+    const claim1 = await app.inject({
+      method: 'POST',
+      url: `/api/coupons/${newCouponTplId}/claim`,
+      headers: { authorization: `Bearer ${freshToken}` }
+    });
+    expect(claim1.statusCode).toBe(201);
+    const userCouponId = claim1.json().id as number;
+
+    const claim2 = await app.inject({
+      method: 'POST',
+      url: `/api/coupons/${newCouponTplId}/claim`,
+      headers: { authorization: `Bearer ${freshToken}` }
+    });
+    expect(claim2.statusCode).toBe(400);
+    expect(claim2.json().code).toBe('COUPON_LIMIT_REACHED');
+
+    // 6. Preview & create order with coupon: 4800 items - 1500 coupon + 1000 shipping = 4300 total
+    const previewRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: { addressId: freshAddressId, items: [{ skuId, quantity: 1 }], userCouponId }
+    });
+    expect(previewRes.statusCode).toBe(200);
+    expect(previewRes.json().itemsAmountCents).toBe(4800);
+    expect(previewRes.json().couponDiscountCents).toBe(1500);
+    expect(previewRes.json().totalAmountCents).toBe(4300);
+
+    const orderCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: { addressId: freshAddressId, items: [{ skuId, quantity: 1 }], userCouponId }
+    });
+    expect(orderCreateRes.statusCode).toBe(201);
+    const createdOrderId = orderCreateRes.json().id as number;
+    expect(orderCreateRes.json().totalAmountCents).toBe(4300);
+
+    const usedCoupon = await prisma.userCoupon.findUniqueOrThrow({ where: { id: userCouponId } });
+    expect(usedCoupon.status).toBe('USED');
+
+    // Cancelling unpaid order must automatically restore valid coupon back to UNUSED
+    const cancelRes = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${createdOrderId}/cancel`,
+      headers: { authorization: `Bearer ${freshToken}` }
+    });
+    expect(cancelRes.statusCode).toBe(200);
+    const releasedCoupon = await prisma.userCoupon.findUniqueOrThrow({ where: { id: userCouponId } });
+    expect(releasedCoupon.status).toBe('UNUSED');
+
+    // 7. Re-order with coupon and complete payment -> fresh buyer is no longer NEW_CUSTOMER for additional NEW_CUSTOMER coupons
+    const order2Res = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: { addressId: freshAddressId, items: [{ skuId, quantity: 1 }], userCouponId }
+    });
+    expect(order2Res.statusCode).toBe(201);
+
+    // Enable stacking on activity & assign explicit SKU member price 5000 -> 5000 * 0.8 = 4000
+    await prisma.productDiscountActivity.update({
+      where: { id: activeActRes.json().id },
+      data: { stackWithMemberPrice: true }
+    });
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/member-prices',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { skuId, memberLevelId: vipLevelId, memberPriceCents: 5000 }
+    });
+    const stackedPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: { addressId: freshAddressId, items: [{ skuId, quantity: 1 }] }
+    });
+    expect(stackedPreview.statusCode).toBe(200);
+    expect(stackedPreview.json().itemsAmountCents).toBe(4000);
+    expect(stackedPreview.json().activityDiscountCents).toBe(1200);
+    expect(stackedPreview.json().memberDiscountCents).toBe(800);
+
+    // 8. Enforce coupon discount cap on goods + WeChat Pay minimum 1 cent floor on free-shipping order
+    const hugeTplRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/coupons',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '全场超大额立减999元',
+        couponKind: 'GENERAL',
+        discountType: 'AMOUNT_OFF',
+        minOrderCents: 0,
+        discountAmountCents: 99900,
+        totalStock: 1,
+        perUserLimit: 1,
+        receiveStartAt: hourAgo,
+        receiveEndAt: hourLater,
+        validType: 'DAYS_AFTER_CLAIM',
+        validDays: 7
+      }
+    });
+    const hugeClaim = await app.inject({
+      method: 'POST',
+      url: `/api/coupons/${hugeTplRes.json().id}/claim`,
+      headers: { authorization: `Bearer ${freshToken}` }
+    });
+    // Quantity 1 (items=4000, shipping=1000): coupon caps at items (4000), leaving freight 1000
+    const freightOnlyPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: {
+        addressId: freshAddressId,
+        items: [{ skuId, quantity: 1 }],
+        userCouponId: hugeClaim.json().id
+      }
+    });
+    expect(freightOnlyPreview.statusCode).toBe(200);
+    expect(freightOnlyPreview.json().couponDiscountCents).toBe(4000);
+    expect(freightOnlyPreview.json().totalAmountCents).toBe(1000);
+
+    // Quantity 3 (items=12000 >= 10000 free shipping, shipping=0): 1-cent WeChat Pay floor enforced
+    const floorPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: {
+        addressId: freshAddressId,
+        items: [{ skuId, quantity: 3 }],
+        userCouponId: hugeClaim.json().id
+      }
+    });
+    expect(floorPreview.statusCode).toBe(200);
+    expect(floorPreview.json().shippingFeeCents).toBe(0);
+    expect(floorPreview.json().couponDiscountCents).toBe(11999);
+    expect(floorPreview.json().totalAmountCents).toBe(1);
+  });
+
+  it('supports configurable pricing priority rules (PERCENT_THEN_AMOUNT vs AMOUNT_THEN_PERCENT, EXCLUDE_ACTIVITY_ITEMS) and exposes SKU priceMatrix in admin products', async () => {
+    // 1. Compare PERCENT_THEN_AMOUNT (100 * 0.8 - 20 = 60) vs AMOUNT_THEN_PERCENT ((100 - 20) * 0.8 = 64) via simulator
+    const simPercentFirst = await app.inject({
+      method: 'POST',
+      url: '/api/admin/promotions/simulate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        originalPriceCents: 10000,
+        activityDiscountBps: 8000,
+        memberDiscountBps: 10000,
+        couponAmountOffCents: 2000,
+        rulesOverride: {
+          itemVsMemberMode: 'LOWEST_ONLY',
+          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+          discountOrderMode: 'PERCENT_THEN_AMOUNT',
+          minPayRatioBps: 0
+        }
+      }
+    });
+    expect(simPercentFirst.statusCode).toBe(200);
+    expect(simPercentFirst.json().finalPayableCents).toBe(6000);
+
+    const simAmountFirst = await app.inject({
+      method: 'POST',
+      url: '/api/admin/promotions/simulate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        originalPriceCents: 10000,
+        activityDiscountBps: 8000,
+        memberDiscountBps: 10000,
+        couponAmountOffCents: 2000,
+        rulesOverride: {
+          itemVsMemberMode: 'LOWEST_ONLY',
+          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+          discountOrderMode: 'AMOUNT_THEN_PERCENT',
+          minPayRatioBps: 0
+        }
+      }
+    });
+    expect(simAmountFirst.statusCode).toBe(200);
+    expect(simAmountFirst.json().finalPayableCents).toBe(6400);
+
+    // 2. Persist AMOUNT_THEN_PERCENT globally and verify real /api/orders/preview & admin /api/admin/products priceMatrix
+    const saveRulesRes = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/promotions/pricing-rules',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        itemVsMemberMode: 'LOWEST_ONLY',
+        couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+        discountOrderMode: 'AMOUNT_THEN_PERCENT',
+        couponPriorityOrder: ['PERCENT_OFF', 'NEW_CUSTOMER', 'AMOUNT_OFF'],
+        minPayRatioBps: 0
+      }
+    });
+    expect(saveRulesRes.statusCode).toBe(200);
+
+    // Create a clean 10000-cent product with 80% discount & claim a 2000-cent general coupon
+    const cat = await prisma.category.findFirstOrThrow();
+    const rule = await prisma.shippingRule.findFirstOrThrow();
+    const p100Res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: rule.id,
+        title: '百元法则测试茶',
+        coverUrl: 'https://example.com/p100.jpg',
+        status: 'ON_SALE',
+        skus: [{ skuCode: 'P100-SKU', specName: '标准', priceCents: 10000, stock: 20, isActive: true }]
+      }
+    });
+    expect(p100Res.statusCode).toBe(201);
+    const p100 = p100Res.json();
+    const p100SkuId = p100.skus[0].id as number;
+
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const hourLater = new Date(Date.now() + 3_600_000).toISOString();
+    await app.inject({
+      method: 'POST',
+      url: '/api/admin/discount-activities',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '百元8折测试',
+        startAt: hourAgo,
+        endAt: hourLater,
+        stackWithMemberPrice: false,
+        items: [{ productId: p100.id, skuId: p100SkuId, discountType: 'PERCENT_OFF', discountBps: 8000 }]
+      }
+    });
+
+    const cpn20Res = await app.inject({
+      method: 'POST',
+      url: '/api/admin/coupons',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '立减20元通用券',
+        couponKind: 'GENERAL',
+        discountType: 'AMOUNT_OFF',
+        minOrderCents: 0,
+        discountAmountCents: 2000,
+        totalStock: 10,
+        perUserLimit: 1,
+        receiveStartAt: hourAgo,
+        receiveEndAt: hourLater,
+        validType: 'DAYS_AFTER_CLAIM',
+        validDays: 7
+      }
+    });
+    const claimed20 = await app.inject({
+      method: 'POST',
+      url: `/api/coupons/${cpn20Res.json().id}/claim`,
+      headers: { authorization: `Bearer ${userToken}` }
+    });
+    const userCoupon20Id = claimed20.json().id as number;
+
+    // Preview under AMOUNT_THEN_PERCENT: (10000 - 2000) * 0.8 = 6400 merchandise + 1000 shipping (<10000 threshold) = 7400
+    const amtFirstOrderPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        addressId: deliverableAddressId,
+        items: [{ skuId: p100SkuId, quantity: 1 }],
+        userCouponId: userCoupon20Id
+      }
+    });
+    expect(amtFirstOrderPreview.statusCode).toBe(200);
+    expect(amtFirstOrderPreview.json().itemsAmountCents - amtFirstOrderPreview.json().couponDiscountCents).toBe(
+      6400
+    );
+
+    // Admin GET /api/admin/products exposes priceMatrix with guestPriceCents=8000 and bestCouponPreview
+    const adminProdsRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` }
+    });
+    expect(adminProdsRes.statusCode).toBe(200);
+    const matchedProd = adminProdsRes.json().find((p: { id: number }) => p.id === p100.id);
+    const matrix = matchedProd.skus[0].priceMatrix;
+    expect(matrix.originalPriceCents).toBe(10000);
+    expect(matrix.guestPriceCents).toBe(8000);
+    expect(matrix.bestCouponPreview.finalPriceCents).toBe(6400);
+
+    // 3. Switch to EXCLUDE_ACTIVITY_ITEMS: coupon on activity-discounted SKU must be blocked
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/promotions/pricing-rules',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        itemVsMemberMode: 'LOWEST_ONLY',
+        couponStackPolicy: 'EXCLUDE_ACTIVITY_ITEMS',
+        discountOrderMode: 'PERCENT_THEN_AMOUNT',
+        couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
+        minPayRatioBps: 0
+      }
+    });
+    const blockedCouponPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        addressId: deliverableAddressId,
+        items: [{ skuId: p100SkuId, quantity: 1 }],
+        userCouponId: userCoupon20Id
+      }
+    });
+    expect(blockedCouponPreview.statusCode).toBe(400);
+    expect(blockedCouponPreview.json().code).toBe('COUPON_EXCLUDED_BY_ACTIVITY');
+  });
+
+  it('supports SKU costPriceCents loss detection without leaking to public storefront and simulates real SKU + multi-coupon priority', async () => {
+    const cat = await prisma.category.findFirstOrThrow();
+    const rule = await prisma.shippingRule.findFirstOrThrow();
+
+    // Create product with costPriceCents = 7000 (¥70 cost, ¥100 retail)
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: rule.id,
+        title: '成本风控测试礼盒',
+        coverUrl: 'https://example.com/cost-box.jpg',
+        status: 'ON_SALE',
+        skus: [
+          {
+            skuCode: 'COST-BOX-1',
+            specName: '标准礼盒',
+            priceCents: 10000,
+            costPriceCents: 7000,
+            stock: 30,
+            isActive: true
+          }
+        ]
+      }
+    });
+    expect(createRes.statusCode).toBe(201);
+    const prod = createRes.json();
+    const boxSkuId = prod.skus[0].id as number;
+    expect(prod.skus[0].costPriceCents).toBe(7000);
+
+    // Public storefront endpoints must never leak costPriceCents
+    const publicListRes = await app.inject({ method: 'GET', url: '/api/products' });
+    expect(publicListRes.statusCode).toBe(200);
+    const publicProd = publicListRes
+      .json()
+      .items.find((p: { id: number }) => p.id === prod.id);
+    expect(publicProd).toBeDefined();
+    expect('costPriceCents' in publicProd.skus[0]).toBe(false);
+
+    const publicDetailRes = await app.inject({ method: 'GET', url: `/api/products/${prod.id}` });
+    expect(publicDetailRes.statusCode).toBe(200);
+    expect('costPriceCents' in publicDetailRes.json().skus[0]).toBe(false);
+
+    // Add 8-fold single item discount (¥80 -> ¥10 profit over ¥70 cost)
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const hourLater = new Date(Date.now() + 3_600_000).toISOString();
+    await app.inject({
+      method: 'POST',
+      url: '/api/admin/discount-activities',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '成本测试8折',
+        startAt: hourAgo,
+        endAt: hourLater,
+        stackWithMemberPrice: false,
+        items: [{ productId: prod.id, skuId: boxSkuId, discountType: 'PERCENT_OFF', discountBps: 8000 }]
+      }
+    });
+
+    // Create two coupons: 9-fold general coupon & ¥30 new-customer coupon
+    const [pctCpnRes, newCustCpnRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/admin/coupons',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          title: '9折全员折扣券',
+          couponKind: 'GENERAL',
+          discountType: 'PERCENT_OFF',
+          minOrderCents: 0,
+          discountBps: 9000,
+          totalStock: 100,
+          perUserLimit: 1,
+          receiveStartAt: hourAgo,
+          receiveEndAt: hourLater,
+          validType: 'DAYS_AFTER_CLAIM',
+          validDays: 7
+        }
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/admin/coupons',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          title: '新客立减30元券',
+          couponKind: 'NEW_CUSTOMER',
+          discountType: 'AMOUNT_OFF',
+          minOrderCents: 0,
+          discountAmountCents: 3000,
+          totalStock: 100,
+          perUserLimit: 1,
+          receiveStartAt: hourAgo,
+          receiveEndAt: hourLater,
+          validType: 'DAYS_AFTER_CLAIM',
+          validDays: 7
+        }
+      })
+    ]);
+    const pctCouponId = pctCpnRes.json().id as number;
+    const newCustCouponId = newCustCpnRes.json().id as number;
+
+    // Reset saved rules to ALLOW_WITH_DISCOUNTS so priceMatrix checks coupon stacking
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/promotions/pricing-rules',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        itemVsMemberMode: 'LOWEST_ONLY',
+        couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+        discountOrderMode: 'PERCENT_THEN_AMOUNT',
+        couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
+        minPayRatioBps: 0
+      }
+    });
+
+    // Admin product priceMatrix reports costPriceCents, positive guest profit, and loss alert under ¥30 coupon
+    const adminProdsRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` }
+    });
+    expect(adminProdsRes.statusCode).toBe(200);
+    const adminProd = adminProdsRes.json().find((p: { id: number }) => p.id === prod.id);
+    expect(adminProd.skus[0].costPriceCents).toBe(7000);
+    expect(adminProd.skus[0].priceMatrix.guestPriceCents).toBe(8000);
+    expect(adminProd.skus[0].priceMatrix.guestProfitCents).toBe(1000);
+    expect(adminProd.skus[0].priceMatrix.bestCouponPreview.finalPriceCents).toBe(5000);
+    expect(adminProd.skus[0].priceMatrix.bestCouponPreview.profitCents).toBe(-2000);
+
+    // Real-SKU multi-coupon simulation as NEW_CUSTOMER -> picks 新客立减30元券 -> ¥50 payable, -¥20 loss
+    const simLossRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/promotions/simulate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        skuId: boxSkuId,
+        quantity: 1,
+        memberLevelId: null,
+        selectedCouponTemplateIds: [pctCouponId, newCustCouponId],
+        isNewCustomer: true,
+        rulesOverride: {
+          itemVsMemberMode: 'LOWEST_ONLY',
+          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+          discountOrderMode: 'PERCENT_THEN_AMOUNT',
+          couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
+          minPayRatioBps: 0
+        }
+      }
+    });
+    expect(simLossRes.statusCode).toBe(200);
+    const lossBody = simLossRes.json();
+    expect(lossBody.mode).toBe('REAL_SKU');
+    expect(lossBody.selectedCouponTitle).toBe('新客立减30元券');
+    expect(lossBody.finalPayableCents).toBe(5000);
+    expect(lossBody.totalCostCents).toBe(7000);
+    expect(lossBody.grossProfitCents).toBe(-2000);
+    expect(lossBody.isLoss).toBe(true);
+    expect(lossBody.couponEvaluations).toHaveLength(2);
+
+    // Real-SKU multi-coupon simulation as returning customer (isNewCustomer=false) -> falls back to 9折券 -> ¥72 payable, +¥2 profit
+    const simProfitRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/promotions/simulate',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        skuId: boxSkuId,
+        quantity: 1,
+        memberLevelId: null,
+        selectedCouponTemplateIds: [pctCouponId, newCustCouponId],
+        isNewCustomer: false,
+        rulesOverride: {
+          itemVsMemberMode: 'LOWEST_ONLY',
+          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+          discountOrderMode: 'PERCENT_THEN_AMOUNT',
+          couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
+          minPayRatioBps: 0
+        }
+      }
+    });
+    expect(simProfitRes.statusCode).toBe(200);
+    const profitBody = simProfitRes.json();
+    expect(profitBody.selectedCouponTitle).toBe('9折全员折扣券');
+    expect(profitBody.finalPayableCents).toBe(7200);
+    expect(profitBody.grossProfitCents).toBe(200);
+    expect(profitBody.isLoss).toBe(false);
+  });
+
+  it('auto-generates unique SKU codes when omitted/blank, allows inline rename, and returns friendly duplicate errors', async () => {
+    const cat = await prisma.category.findFirstOrThrow();
+    const rule = await prisma.shippingRule.findFirstOrThrow();
+
+    // 1. Create product with blank skuCodes -> auto-generates P{id}-S01 & P{id}-S02
+    const autoCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: rule.id,
+        title: '自动编码茶具',
+        coverUrl: 'https://example.com/auto-sku.jpg',
+        status: 'ON_SALE',
+        skus: [
+          { skuCode: '', specName: '单杯', priceCents: 3500, stock: 10, isActive: true },
+          { skuCode: '   ', specName: '整套', priceCents: 9800, stock: 5, isActive: true }
+        ]
+      }
+    });
+    expect(autoCreateRes.statusCode).toBe(201);
+    const createdProd = autoCreateRes.json();
+    expect(createdProd.skus[0].skuCode).toBe(`P${createdProd.id}-S01`);
+    expect(createdProd.skus[1].skuCode).toBe(`P${createdProd.id}-S02`);
+
+    const firstSkuId = createdProd.skus[0].id as number;
+    const secondSkuId = createdProd.skus[1].id as number;
+
+    // 2. Duplicate skuCode within the same product returns 400 DUPLICATE_SKU_CODE
+    const selfDupRes = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/products/${createdProd.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: rule.id,
+        title: '自动编码茶具',
+        coverUrl: 'https://example.com/auto-sku.jpg',
+        status: 'ON_SALE',
+        skus: [
+          { id: firstSkuId, skuCode: 'SAME-CODE', specName: '单杯', priceCents: 3500, stock: 10, isActive: true },
+          { id: secondSkuId, skuCode: 'SAME-CODE', specName: '整套', priceCents: 9800, stock: 5, isActive: true }
+        ]
+      }
+    });
+    expect(selfDupRes.statusCode).toBe(400);
+    expect(selfDupRes.json().code).toBe('DUPLICATE_SKU_CODE');
+
+    // 3. Inline rename to an unused custom code succeeds
+    const inlineRenameRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/products/skus/${firstSkuId}/code`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { skuCode: 'CUSTOM-TEA-CUP' }
+    });
+    expect(inlineRenameRes.statusCode).toBe(200);
+    expect(inlineRenameRes.json().skuCode).toBe('CUSTOM-TEA-CUP');
+
+    // 4. Inline rename colliding with another product's SKU (TEST-SKU-1) returns friendly 409 SKU_CODE_EXISTS
+    const crossConflictRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/products/skus/${firstSkuId}/code`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { skuCode: 'TEST-SKU-1' }
+    });
+    expect(crossConflictRes.statusCode).toBe(409);
+    expect(crossConflictRes.json().code).toBe('SKU_CODE_EXISTS');
+    expect(crossConflictRes.json().message).toContain('测试乌龙茶');
+
+    // 5. Inline rename with blank skuCode auto-regenerates a clean unique code
+    const inlineAutoRes = await app.inject({
+      method: 'PATCH',
+      url: `/api/admin/products/skus/${firstSkuId}/code`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { skuCode: '' }
+    });
+    expect(inlineAutoRes.statusCode).toBe(200);
+    expect(inlineAutoRes.json().skuCode).toMatch(new RegExp(`^P${createdProd.id}-S\\d{2}$`));
+  });
+
+  it('deduplicates excluded shipping regions and enforces city-level exclusion accurately', async () => {
+    const cat = await prisma.category.findFirstOrThrow();
+
+    // Create rule with duplicate & whitespace entries + city-level exclusion "广东/深圳市"
+    const ruleRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/shipping-rules',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        name: '省市精细拦截模板',
+        isDefault: false,
+        baseFeeCents: 1000,
+        extraItemFeeCents: 200,
+        freeThresholdCents: null,
+        excludedProvinces: ['西藏', ' 西藏 ', '广东/深圳市', '广东/深圳市']
+      }
+    });
+    expect(ruleRes.statusCode).toBe(201);
+    const cityRule = ruleRes.json();
+    expect(cityRule.excludedProvinces).toEqual(['西藏', '广东/深圳市']);
+
+    const prodRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: cityRule.id,
+        title: '城市限制测试商品',
+        coverUrl: 'https://example.com/city.jpg',
+        status: 'ON_SALE',
+        skus: [{ skuCode: '', specName: '标准', priceCents: 5000, stock: 10, isActive: true }]
+      }
+    });
+    expect(prodRes.statusCode).toBe(201);
+    const citySkuId = prodRes.json().skus[0].id as number;
+
+    // Create two Guangdong addresses: Shenzhen (blocked) and Guangzhou (allowed)
+    const [szAddrRes, gzAddrRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/addresses',
+        headers: { authorization: `Bearer ${userToken}` },
+        payload: {
+          receiverName: '深圳买家',
+          receiverPhone: '13800138001',
+          province: '广东省',
+          city: '深圳市',
+          district: '南山区',
+          detailAddress: '科技园1号',
+          isDefault: false
+        }
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/addresses',
+        headers: { authorization: `Bearer ${userToken}` },
+        payload: {
+          receiverName: '广州买家',
+          receiverPhone: '13800138002',
+          province: '广东省',
+          city: '广州市',
+          district: '天河区',
+          detailAddress: '体育西路2号',
+          isDefault: false
+        }
+      })
+    ]);
+    expect(szAddrRes.statusCode).toBe(201);
+    expect(gzAddrRes.statusCode).toBe(201);
+
+    const szPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: { addressId: szAddrRes.json().id, items: [{ skuId: citySkuId, quantity: 1 }] }
+    });
+    expect(szPreview.statusCode).toBe(400);
+    expect(szPreview.json().code).toBe('REGION_NOT_DELIVERABLE');
+
+    const gzPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: { addressId: gzAddrRes.json().id, items: [{ skuId: citySkuId, quantity: 1 }] }
+    });
+    expect(gzPreview.statusCode).toBe(200);
+    expect(gzPreview.json().shippingFeeCents).toBe(1000);
+  });
+
+  it('supports product-scoped no-threshold new-customer coupons, coupon editing, and safe deletion', async () => {
+    const cat = await prisma.category.findFirstOrThrow();
+    const rule = await prisma.shippingRule.findFirstOrThrow();
+
+    // Create two products: Product A (allowed) and Product B (excluded from coupon)
+    const [prodARes, prodBRes] = await Promise.all([
+      app.inject({
+        method: 'POST',
+        url: '/api/admin/products',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          categoryId: cat.id,
+          shippingRuleId: rule.id,
+          title: '券适用茶A',
+          coverUrl: 'https://example.com/a.jpg',
+          status: 'ON_SALE',
+          skus: [{ skuCode: '', specName: '标准', priceCents: 6000, stock: 20, isActive: true }]
+        }
+      }),
+      app.inject({
+        method: 'POST',
+        url: '/api/admin/products',
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: {
+          categoryId: cat.id,
+          shippingRuleId: rule.id,
+          title: '券不适用茶B',
+          coverUrl: 'https://example.com/b.jpg',
+          status: 'ON_SALE',
+          skus: [{ skuCode: '', specName: '标准', priceCents: 8000, stock: 20, isActive: true }]
+        }
+      })
+    ]);
+    const prodA = prodARes.json();
+    const prodB = prodBRes.json();
+    const skuAId = prodA.skus[0].id as number;
+    const skuBId = prodB.skus[0].id as number;
+
+    const hourAgo = new Date(Date.now() - 3_600_000).toISOString();
+    const hourLater = new Date(Date.now() + 3_600_000).toISOString();
+
+    // 1. Create a typo no-threshold new-customer coupon, then edit it cleanly via PUT
+    const createCpnRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/coupons',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '新客5元误写10元',
+        couponKind: 'NEW_CUSTOMER',
+        discountType: 'AMOUNT_OFF',
+        minOrderCents: 0,
+        discountAmountCents: 1000,
+        applicableProductIds: [prodA.id],
+        totalStock: 100,
+        perUserLimit: 1,
+        receiveStartAt: hourAgo,
+        receiveEndAt: hourLater,
+        validType: 'DAYS_AFTER_CLAIM',
+        validDays: 7
+      }
+    });
+    expect(createCpnRes.statusCode).toBe(201);
+    const createdCpn = createCpnRes.json();
+    expect(createdCpn.applicableProductIds).toEqual([prodA.id]);
+
+    // Edit coupon title & amount to ¥5.00
+    const editCpnRes = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/coupons/${createdCpn.id}`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '新客直减5元(限茶A)',
+        couponKind: 'NEW_CUSTOMER',
+        discountType: 'AMOUNT_OFF',
+        minOrderCents: 0,
+        discountAmountCents: 500,
+        applicableProductIds: [prodA.id],
+        totalStock: 100,
+        perUserLimit: 1,
+        receiveStartAt: hourAgo,
+        receiveEndAt: hourLater,
+        validType: 'DAYS_AFTER_CLAIM',
+        validDays: 7
+      }
+    });
+    expect(editCpnRes.statusCode).toBe(200);
+    expect(editCpnRes.json().title).toBe('新客直减5元(限茶A)');
+    expect(editCpnRes.json().discountAmountCents).toBe(500);
+
+    // Create another throwaway coupon with 0 claims and verify DELETE succeeds
+    const disposableCpnRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/coupons',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        title: '建错可删除的券',
+        couponKind: 'NEW_CUSTOMER',
+        discountType: 'AMOUNT_OFF',
+        minOrderCents: 0,
+        discountAmountCents: 500,
+        applicableProductIds: [],
+        totalStock: 50,
+        perUserLimit: 1,
+        receiveStartAt: hourAgo,
+        receiveEndAt: hourLater,
+        validType: 'DAYS_AFTER_CLAIM',
+        validDays: 7
+      }
+    });
+    const delDisposableRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/coupons/${disposableCpnRes.json().id}`,
+      headers: { authorization: `Bearer ${adminToken}` }
+    });
+    expect(delDisposableRes.statusCode).toBe(200);
+
+    // 2. Claim coupon as a fresh user
+    const freshLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/wechat-login',
+      payload: { code: 'fresh_scoped_coupon_buyer' }
+    });
+    const freshToken = freshLogin.json().token as string;
+    const addrRes = await app.inject({
+      method: 'POST',
+      url: '/api/addresses',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: {
+        receiverName: '新客',
+        receiverPhone: '13900139000',
+        province: '浙江省',
+        city: '杭州市',
+        district: '西湖区',
+        detailAddress: '文三路100号',
+        isDefault: true
+      }
+    });
+    const freshAddrId = addrRes.json().id as number;
+
+    const claimRes = await app.inject({
+      method: 'POST',
+      url: `/api/coupons/${createdCpn.id}/claim`,
+      headers: { authorization: `Bearer ${freshToken}` }
+    });
+    expect(claimRes.statusCode).toBe(201);
+    const freshUserCouponId = claimRes.json().id as number;
+
+    // 3. Cannot delete a coupon that has already been claimed by a buyer
+    const delClaimedRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/coupons/${createdCpn.id}`,
+      headers: { authorization: `Bearer ${adminToken}` }
+    });
+    expect(delClaimedRes.statusCode).toBe(400);
+    expect(delClaimedRes.json().code).toBe('COUPON_ALREADY_CLAIMED');
+
+    // 4. Previewing only Product B with Prod-A-only coupon must reject with COUPON_NOT_APPLICABLE_TO_PRODUCTS
+    const wrongProdPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: {
+        addressId: freshAddrId,
+        items: [{ skuId: skuBId, quantity: 1 }],
+        userCouponId: freshUserCouponId
+      }
+    });
+    expect(wrongProdPreview.statusCode).toBe(400);
+    expect(wrongProdPreview.json().code).toBe('COUPON_NOT_APPLICABLE_TO_PRODUCTS');
+
+    // /api/coupons/mine?productIds=prodB marks usableForOrder=false, while prodA marks true
+    const [mineForB, mineForA] = await Promise.all([
+      app.inject({
+        method: 'GET',
+        url: `/api/coupons/mine?status=UNUSED&productIds=${prodB.id}`,
+        headers: { authorization: `Bearer ${freshToken}` }
+      }),
+      app.inject({
+        method: 'GET',
+        url: `/api/coupons/mine?status=UNUSED&productIds=${prodA.id}`,
+        headers: { authorization: `Bearer ${freshToken}` }
+      })
+    ]);
+    expect(mineForB.json()[0].usableForOrder).toBe(false);
+    expect(mineForA.json()[0].usableForOrder).toBe(true);
+
+    // 5. Mixed order (Product A ¥60 + Product B ¥80 = ¥140) with ¥5 coupon applies ¥5 discount properly
+    const mixedPreview = await app.inject({
+      method: 'POST',
+      url: '/api/orders/preview',
+      headers: { authorization: `Bearer ${freshToken}` },
+      payload: {
+        addressId: freshAddrId,
+        items: [
+          { skuId: skuAId, quantity: 1 },
+          { skuId: skuBId, quantity: 1 }
+        ],
+        userCouponId: freshUserCouponId
+      }
+    });
+    expect(mixedPreview.statusCode).toBe(200);
+    expect(mixedPreview.json().couponDiscountCents).toBe(500);
+    expect(mixedPreview.json().itemsAmountCents).toBe(14000);
+  });
+
+  it('enforces strong passwords, binds Mini Program staff via one-time token, supports QR web login, and enforces staff RBAC', async () => {
+    // 1. Weak numeric-only password is rejected
+    const weakRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        username: 'weak_staff',
+        password: '12345678',
+        displayName: '弱密码客服',
+        role: 'OPERATOR',
+        permissions: ['orders:manage']
+      }
+    });
+    expect(weakRes.statusCode).toBe(400);
+
+    // 2. Create operator with strong password & orders:manage only
+    const staffCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        username: 'wx_shipper',
+        password: 'StaffPass1',
+        displayName: '扫码发货员',
+        role: 'OPERATOR',
+        permissions: ['orders:manage']
+      }
+    });
+    expect(staffCreateRes.statusCode).toBe(201);
+    const staffId = staffCreateRes.json().id as number;
+
+    // Fresh WeChat buyer account
+    const staffWxLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/wechat-login',
+      payload: { code: 'wx_staff_openid_01' }
+    });
+    const staffWxToken = staffWxLogin.json().token as string;
+
+    // Unbound buyer gets isBound=false and 403 on staff orders
+    const unboundProfile = await app.inject({
+      method: 'GET',
+      url: '/api/staff/profile',
+      headers: { authorization: `Bearer ${staffWxToken}` }
+    });
+    expect(unboundProfile.statusCode).toBe(200);
+    expect(unboundProfile.json()).toEqual({ isBound: false, staff: null });
+
+    const unboundOrders = await app.inject({
+      method: 'GET',
+      url: '/api/staff/orders',
+      headers: { authorization: `Bearer ${staffWxToken}` }
+    });
+    expect(unboundOrders.statusCode).toBe(403);
+    expect(unboundOrders.json().code).toBe('STAFF_NOT_BOUND');
+
+    // 3. Generate bind token and bind Mini Program WeChat account
+    const bindTokenRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/users/${staffId}/wechat-bind-token`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {}
+    });
+    expect(bindTokenRes.statusCode).toBe(201);
+    const bindScene = bindTokenRes.json().scene as string;
+
+    const doBindRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/bind',
+      headers: { authorization: `Bearer ${staffWxToken}` },
+      payload: { scene: bindScene }
+    });
+    expect(doBindRes.statusCode).toBe(200);
+    expect(doBindRes.json().staff.username).toBe('wx_shipper');
+
+    // One-time bind token cannot be replayed
+    const replayBindRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/bind',
+      headers: { authorization: `Bearer ${staffWxToken}` },
+      payload: { scene: bindScene }
+    });
+    expect(replayBindRes.statusCode).toBe(400);
+    expect(replayBindRes.json().code).toBe('INVALID_BIND_TOKEN');
+
+    // 4. Staff mobile workbench RBAC: orders:manage allowed, dashboard:view denied
+    const allowedOrders = await app.inject({
+      method: 'GET',
+      url: '/api/staff/orders',
+      headers: { authorization: `Bearer ${staffWxToken}` }
+    });
+    expect(allowedOrders.statusCode).toBe(200);
+
+    const deniedDash = await app.inject({
+      method: 'GET',
+      url: '/api/staff/dashboard',
+      headers: { authorization: `Bearer ${staffWxToken}` }
+    });
+    expect(deniedDash.statusCode).toBe(403);
+
+    // 5. Web admin QR login init -> inspect -> confirm -> exchange (returns only token & adminId) -> replay rejected
+    const qrInitRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/qr-login/init',
+      payload: {}
+    });
+    expect(qrInitRes.statusCode).toBe(201);
+    const loginScene = qrInitRes.json().scene as string;
+
+    const inspectRes = await app.inject({
+      method: 'GET',
+      url: `/api/staff/qr-login/inspect?scene=${encodeURIComponent(loginScene)}`,
+      headers: { authorization: `Bearer ${staffWxToken}` }
+    });
+    expect(inspectRes.statusCode).toBe(200);
+    expect(inspectRes.json().staff.username).toBe('wx_shipper');
+
+    const confirmRes = await app.inject({
+      method: 'POST',
+      url: '/api/staff/qr-login/confirm',
+      headers: { authorization: `Bearer ${staffWxToken}` },
+      payload: { scene: loginScene }
+    });
+    expect(confirmRes.statusCode).toBe(200);
+
+    const statusRes = await app.inject({
+      method: 'GET',
+      url: `/api/admin/auth/qr-login/status?scene=${encodeURIComponent(loginScene)}`
+    });
+    expect(statusRes.statusCode).toBe(200);
+    expect(statusRes.json().status).toBe('CONFIRMED');
+
+    const exchangeRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/qr-login/exchange',
+      payload: { scene: loginScene }
+    });
+    expect(exchangeRes.statusCode).toBe(200);
+    const qrAuth = exchangeRes.json();
+    expect(Object.keys(qrAuth).sort()).toEqual(['adminId', 'token']);
+
+    const meRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/auth/me',
+      headers: { authorization: `Bearer ${qrAuth.token}` }
+    });
+    expect(meRes.statusCode).toBe(200);
+    expect(meRes.json().username).toBe('wx_shipper');
+
+    const replayExchange = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/qr-login/exchange',
+      payload: { scene: loginScene }
+    });
+    expect(replayExchange.statusCode).toBe(400);
+
+    // 6. Reset password invalidates QR-exchanged admin JWT, and unbinding blocks staff API
+    const resetRes = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/users/${staffId}/reset-password`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { newPassword: 'StaffPass2' }
+    });
+    expect(resetRes.statusCode).toBe(200);
+
+    const revokedMe = await app.inject({
+      method: 'GET',
+      url: '/api/admin/auth/me',
+      headers: { authorization: `Bearer ${qrAuth.token}` }
+    });
+    expect(revokedMe.statusCode).toBe(401);
+
+    const unbindRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/users/${staffId}/wechat-bind`,
+      headers: { authorization: `Bearer ${adminToken}` }
+    });
+    expect(unbindRes.statusCode).toBe(200);
+
+    const postUnbindOrders = await app.inject({
+      method: 'GET',
+      url: '/api/staff/orders',
+      headers: { authorization: `Bearer ${staffWxToken}` }
+    });
+    expect(postUnbindOrders.statusCode).toBe(403);
+    expect(postUnbindOrders.json().code).toBe('STAFF_NOT_BOUND');
+  });
+
+  it('enforces members:manage RBAC, blocks uncompleted buyers from membership, auto-upgrades on COMPLETED trade, protects manual higher tiers, and logs adjustments', async () => {
+    await prisma.productSku.update({ where: { id: skuId }, data: { stock: 30 } });
+
+    // 1. Verify strict RBAC separation between promotions:manage and members:manage
+    const promoOnlyCreate = await app.inject({
+      method: 'POST',
+      url: '/api/admin/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        username: 'promo_only_op',
+        password: 'PromoOp@2026',
+        displayName: '促销专员',
+        role: 'OPERATOR',
+        permissions: ['promotions:manage']
+      }
+    });
+    expect(promoOnlyCreate.statusCode).toBe(201);
+
+    const memberOnlyCreate = await app.inject({
+      method: 'POST',
+      url: '/api/admin/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        username: 'member_only_op',
+        password: 'MemberOp@2026',
+        displayName: '会员专员',
+        role: 'OPERATOR',
+        permissions: ['members:manage']
+      }
+    });
+    expect(memberOnlyCreate.statusCode).toBe(201);
+
+    const promoLogin = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/login',
+      payload: { username: 'promo_only_op', password: 'PromoOp@2026' }
+    });
+    const promoOnlyToken = promoLogin.json().token as string;
+
+    const memberLogin = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/login',
+      payload: { username: 'member_only_op', password: 'MemberOp@2026' }
+    });
+    const memberOnlyToken = memberLogin.json().token as string;
+
+    // promo_only cannot access /api/admin/members or create member levels, but can read simulator options
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/admin/members',
+          headers: { authorization: `Bearer ${promoOnlyToken}` }
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/admin/promotions/member-levels',
+          headers: { authorization: `Bearer ${promoOnlyToken}` }
+        })
+      ).statusCode
+    ).toBe(200);
+
+    // member_only can access member routes & isolated product picker, but cannot access promotions or products
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/admin/members/products',
+          headers: { authorization: `Bearer ${memberOnlyToken}` }
+        })
+      ).statusCode
+    ).toBe(200);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/admin/coupons',
+          headers: { authorization: `Bearer ${memberOnlyToken}` }
+        })
+      ).statusCode
+    ).toBe(403);
+
+    // 2. Define tiered member levels with explicit COMPLETED trade thresholds
+    const silverRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/member-levels',
+      headers: { authorization: `Bearer ${memberOnlyToken}` },
+      payload: {
+        name: '成交银卡会员',
+        code: 'SILVER_TRADE',
+        discountBps: 9800,
+        minCompletedOrders: 1,
+        minSpendCents: 0,
+        autoUpgradeEnabled: true,
+        sortOrder: 150
+      }
+    });
+    expect(silverRes.statusCode).toBe(201);
+    const silverId = silverRes.json().id as number;
+
+    const goldRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/member-levels',
+      headers: { authorization: `Bearer ${memberOnlyToken}` },
+      payload: {
+        name: '成交金卡会员',
+        code: 'GOLD_TRADE',
+        discountBps: 8500,
+        minCompletedOrders: 2,
+        minSpendCents: 10000,
+        autoUpgradeEnabled: true,
+        sortOrder: 250
+      }
+    });
+    expect(goldRes.statusCode).toBe(201);
+    const goldId = goldRes.json().id as number;
+
+    const blackManualRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/member-levels',
+      headers: { authorization: `Bearer ${memberOnlyToken}` },
+      payload: {
+        name: '黑金特邀会员',
+        code: 'BLACK_MANUAL',
+        discountBps: 7500,
+        minCompletedOrders: 0,
+        minSpendCents: 0,
+        autoUpgradeEnabled: false,
+        sortOrder: 500
+      }
+    });
+    expect(blackManualRes.statusCode).toBe(201);
+    const blackManualId = blackManualRes.json().id as number;
+
+    // 3. New buyer has 0 purchases -> must be non-member even after unpaid & cancelled orders
+    const buyerLogin = await app.inject({
+      method: 'POST',
+      url: '/api/auth/wechat-login',
+      payload: { code: 'member_lifecycle_buyer' }
+    });
+    const buyerToken = buyerLogin.json().token as string;
+    const buyerId = buyerLogin.json().userId as number;
+
+    const addrRes = await app.inject({
+      method: 'POST',
+      url: '/api/addresses',
+      headers: { authorization: `Bearer ${buyerToken}` },
+      payload: {
+        receiverName: '成长测试买家',
+        receiverPhone: '13900139000',
+        province: '浙江省',
+        city: '杭州市',
+        district: '西湖区',
+        detailAddress: '文三路100号',
+        isDefault: true
+      }
+    });
+    const addrId = addrRes.json().id as number;
+
+    const initialMe = await app.inject({
+      method: 'GET',
+      url: '/api/member/me',
+      headers: { authorization: `Bearer ${buyerToken}` }
+    });
+    expect(initialMe.statusCode).toBe(200);
+    expect(initialMe.json().isMember).toBe(false);
+    expect(initialMe.json().memberLevel).toBeNull();
+    expect(Array.isArray(initialMe.json().levels)).toBe(true);
+    expect(
+      initialMe.json().levels.some((l: { code: string }) => l.code === 'SILVER_TRADE')
+    ).toBe(true);
+
+    // Cancelled order does NOT make user a member
+    const cancelOrderRes = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { authorization: `Bearer ${buyerToken}` },
+      payload: { addressId: addrId, items: [{ skuId, quantity: 1 }] }
+    });
+    expect(cancelOrderRes.statusCode).toBe(201);
+    await app.inject({
+      method: 'POST',
+      url: `/api/orders/${cancelOrderRes.json().id}/cancel`,
+      headers: { authorization: `Bearer ${buyerToken}` }
+    });
+
+    // Helper to create -> pay -> ship -> confirmReceipt
+    const completeOneOrder = async (quantity: number) => {
+      const createRes = await app.inject({
+        method: 'POST',
+        url: '/api/orders',
+        headers: { authorization: `Bearer ${buyerToken}` },
+        payload: { addressId: addrId, items: [{ skuId, quantity }] }
+      });
+      expect(createRes.statusCode).toBe(201);
+      const created = createRes.json();
+
+      await orderService.markOrderPaid(
+        created.orderNo,
+        `wx_member_tx_${created.id}_${Date.now()}`,
+        created.totalAmountCents,
+        '{}'
+      );
+
+      // Still NOT a member before shipping & confirming receipt (trade completion)
+      const shipRes = await app.inject({
+        method: 'POST',
+        url: `/api/admin/orders/${created.id}/ship`,
+        headers: { authorization: `Bearer ${adminToken}` },
+        payload: { expressCompanyCode: 'SF', trackingNumber: `SF_MBR_${created.id}` }
+      });
+      expect(shipRes.statusCode).toBe(200);
+
+      const confirmRes = await app.inject({
+        method: 'POST',
+        url: `/api/orders/${created.id}/confirm-receipt`,
+        headers: { authorization: `Bearer ${buyerToken}` }
+      });
+      expect(confirmRes.statusCode).toBe(200);
+      return confirmRes.json();
+    };
+
+    // 4. Before 1st trade finishes, verify still non-member in paid/shipped state
+    const firstOrderCreate = await app.inject({
+      method: 'POST',
+      url: '/api/orders',
+      headers: { authorization: `Bearer ${buyerToken}` },
+      payload: { addressId: addrId, items: [{ skuId, quantity: 1 }] }
+    });
+    const firstOrder = firstOrderCreate.json();
+    await orderService.markOrderPaid(
+      firstOrder.orderNo,
+      `wx_member_first_${firstOrder.id}`,
+      firstOrder.totalAmountCents,
+      '{}'
+    );
+
+    const midMe = await app.inject({
+      method: 'GET',
+      url: '/api/member/me',
+      headers: { authorization: `Bearer ${buyerToken}` }
+    });
+    expect(midMe.json().isMember).toBe(false);
+
+    // Filter non-members ledger shows this buyer as non-member
+    const nonMembersLedger = await app.inject({
+      method: 'GET',
+      url: `/api/admin/members?filter=non_members&search=${buyerId}`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` }
+    });
+    expect(nonMembersLedger.statusCode).toBe(200);
+    expect(nonMembersLedger.json().items).toHaveLength(1);
+    expect(nonMembersLedger.json().items[0].memberStatus).toBe('NON_MEMBER');
+    expect(nonMembersLedger.json().items[0].completedOrdersCount).toBe(0);
+
+    // Ship & confirm receipt -> 1st COMPLETED order triggers SILVER_TRADE auto-membership!
+    await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${firstOrder.id}/ship`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { expressCompanyCode: 'SF', trackingNumber: `SF_FIRST_${firstOrder.id}` }
+    });
+    const firstConfirm = await app.inject({
+      method: 'POST',
+      url: `/api/orders/${firstOrder.id}/confirm-receipt`,
+      headers: { authorization: `Bearer ${buyerToken}` }
+    });
+    expect(firstConfirm.statusCode).toBe(200);
+    expect(firstConfirm.json().status).toBe('COMPLETED');
+    expect(firstConfirm.json().memberUpgrade.upgraded).toBe(true);
+    expect(firstConfirm.json().memberUpgrade.newLevelId).toBe(silverId);
+
+    // 5. Complete 2nd order -> total spend exceeds 10000 cents & 2 COMPLETED orders -> upgrades to GOLD_TRADE
+    const secondConfirm = await completeOneOrder(2);
+    expect(secondConfirm.memberUpgrade.upgraded).toBe(true);
+    expect(secondConfirm.memberUpgrade.newLevelId).toBe(goldId);
+
+    const membersLedger = await app.inject({
+      method: 'GET',
+      url: `/api/admin/members?filter=members&search=${buyerId}`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` }
+    });
+    expect(membersLedger.statusCode).toBe(200);
+    expect(membersLedger.json().items[0].memberStatus).toBe('ACTIVE');
+    expect(membersLedger.json().items[0].memberLevel.id).toBe(goldId);
+    expect(membersLedger.json().items[0].completedOrdersCount).toBe(2);
+
+    // 6. Manual adjustment to BLACK_MANUAL is protected against downgrade on subsequent completed order
+    const manualGrant = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/members/${buyerId}`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` },
+      payload: {
+        memberLevelId: blackManualId,
+        memberExpireAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
+        reason: '线下大客户特批黑金会员'
+      }
+    });
+    expect(manualGrant.statusCode).toBe(200);
+    expect(manualGrant.json().memberLevelId).toBe(blackManualId);
+
+    const thirdConfirm = await completeOneOrder(1);
+    expect(thirdConfirm.memberUpgrade.upgraded).toBe(false);
+
+    const afterThirdMe = await app.inject({
+      method: 'GET',
+      url: '/api/member/me',
+      headers: { authorization: `Bearer ${buyerToken}` }
+    });
+    expect(afterThirdMe.json().memberLevel.id).toBe(blackManualId);
+    expect(afterThirdMe.json().completedOrdersCount).toBe(3);
+
+    // 7. Logs & safe level deletion guard
+    const logsRes = await app.inject({
+      method: 'GET',
+      url: `/api/admin/members/${buyerId}/logs`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` }
+    });
+    expect(logsRes.statusCode).toBe(200);
+    expect(logsRes.json().length).toBeGreaterThanOrEqual(3);
+    expect(logsRes.json()[0].source).toBe('ADMIN_MANUAL');
+    expect(logsRes.json()[0].reason).toBe('线下大客户特批黑金会员');
+
+    const blockedDelete = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/member-levels/${blackManualId}`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` }
+    });
+    expect(blockedDelete.statusCode).toBe(400);
+    expect(blockedDelete.json().code).toBe('MEMBER_LEVEL_IN_USE');
+
+    // Revoke membership back to non-member, then delete unused tier safely
+    const revokeRes = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/members/${buyerId}`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` },
+      payload: { memberLevelId: null, reason: '测试退回非会员' }
+    });
+    expect(revokeRes.statusCode).toBe(200);
+    expect(revokeRes.json().memberLevelId).toBeNull();
+
+    const safeDelete = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/member-levels/${blackManualId}`,
+      headers: { authorization: `Bearer ${memberOnlyToken}` }
+    });
+    expect(safeDelete.statusCode).toBe(200);
   });
 });

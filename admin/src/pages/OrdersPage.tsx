@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { adminFetch, formatYuan } from '../lib/api';
+import { getAbnormalPayMeta, getOrderStatusMeta, getWechatSyncMeta } from '../lib/labels';
 import type { AdminOrder, ExpressCompany } from '../types';
 
 export function OrdersPage() {
@@ -109,11 +110,11 @@ export function OrdersPage() {
   };
 
   return (
-    <div className="flex flex-col gap-8">
-      <div className="rounded-[32px] border border-dashed border-slate-300 bg-slate-100/60 p-6 flex flex-wrap justify-between items-center gap-4">
+    <div className="admin-page">
+      <div className="admin-header flex flex-wrap justify-between items-center gap-4">
         <div>
-          <h1 className="text-lg font-black">订单履约与微信发货</h1>
-          <p className="text-xs font-semibold text-slate-500 mt-1">
+          <h1 className="admin-h1">订单履约与微信发货</h1>
+          <p className="admin-subtitle">
             发货后自动调用微信 upload_shipping_info 接口，确保货款合规结算
           </p>
         </div>
@@ -123,7 +124,7 @@ export function OrdersPage() {
             setStatusFilter(e.target.value);
             setPage(1);
           }}
-          className="h-12 rounded-2xl border-none bg-white px-4 text-sm font-semibold"
+          className="admin-input h-11 bg-white font-medium"
         >
           <option value="ALL">全部订单</option>
           <option value="PENDING_PAYMENT">待付款</option>
@@ -136,139 +137,140 @@ export function OrdersPage() {
       </div>
 
       {error && (
-        <div className="rounded-[24px] bg-rose-500/10 p-4 text-sm font-semibold text-rose-600">
+        <div className="rounded-[24px] bg-rose-500/10 p-4 text-sm font-medium text-rose-600">
           {error}
         </div>
       )}
 
       <div className="space-y-4">
-        {orders.map((order) => (
-          <div
-            key={order.id}
-            className="rounded-[24px] border border-dashed border-slate-300 bg-white p-6 space-y-3"
-          >
-            <div className="flex flex-wrap justify-between items-center gap-2 border-b border-dashed border-slate-200 pb-3">
-              <div className="flex items-center gap-3">
-                <span className="tabular-nums text-xs font-bold">{order.orderNo}</span>
-                <span className="rounded-full h-5 px-2.5 inline-flex items-center text-[11px] font-bold bg-slate-900/10 text-slate-800">
-                  {order.status}
-                </span>
-                {order.shippedAt !== null && (
-                  <span
-                    className={`rounded-full h-5 px-2.5 inline-flex items-center text-[11px] font-bold ${
-                      order.wechatShippingSyncStatus === 'SYNCED'
-                        ? 'bg-emerald-500/10 text-emerald-600'
-                        : order.wechatShippingSyncStatus === 'FAILED'
-                          ? 'bg-rose-500/10 text-rose-600 animate-pulse'
-                          : 'bg-amber-500/10 text-amber-600'
-                    }`}
-                  >
-                    WX_SHIPPING:{order.wechatShippingSyncStatus}
-                  </span>
-                )}
-                {order.abnormalPayStatus !== 'NONE' && (
-                  <span className="rounded-full h-5 px-2.5 inline-flex items-center text-[11px] font-bold bg-rose-500/10 text-rose-600">
-                    {order.abnormalPayStatus}
-                  </span>
-                )}
-              </div>
-              <div className="font-black text-slate-900">¥{formatYuan(order.totalAmountCents)}</div>
-            </div>
+        {orders.map((order) => {
+          const orderMeta = getOrderStatusMeta(order.status);
+          const wxMeta = getWechatSyncMeta(order.wechatShippingSyncStatus);
+          const abnormalMeta = getAbnormalPayMeta(order.abnormalPayStatus);
 
-            <div className="text-xs text-slate-600">
-              收货人：{order.receiverName}（{order.receiverPhone}）· {order.receiverProvince}
-              {order.receiverCity}
-              {order.receiverDistrict}
-              {order.receiverDetail}
-              {order.buyerRemark ? ` · 留言：${order.buyerRemark}` : ''}
-            </div>
-
-            <div className="flex flex-wrap gap-3">
-              {order.items.map((item) => (
-                <div
-                  key={item.id}
-                  className="rounded-2xl bg-slate-50 px-3 py-2 text-xs flex items-center gap-2"
-                >
-                  <span className="font-semibold">{item.productTitle}</span>
-                  <span className="text-slate-500">
-                    ({item.skuSpecName}) × {item.quantity}
+          return (
+            <div key={order.id} className="admin-card space-y-3">
+              <div className="flex flex-wrap justify-between items-center gap-2 border-b border-dashed border-slate-200 pb-3">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono tabular-nums text-sm font-bold text-slate-900">
+                    {order.orderNo}
                   </span>
+                  <span className={`admin-badge ${orderMeta.className}`}>
+                    {orderMeta.label}
+                  </span>
+                  {order.shippedAt !== null && (
+                    <span className={`admin-badge ${wxMeta.className}`}>
+                      {wxMeta.label}
+                    </span>
+                  )}
+                  {order.abnormalPayStatus !== 'NONE' && (
+                    <span className={`admin-badge ${abnormalMeta.className}`}>
+                      {abnormalMeta.label}
+                    </span>
+                  )}
                 </div>
-              ))}
-            </div>
+                <div className="text-base font-bold tabular-nums text-slate-900">
+                  ¥{formatYuan(order.totalAmountCents)}
+                </div>
+              </div>
 
-            {order.trackingNumber && (
-              <div className="text-xs text-slate-700 font-medium tabular-nums">
-                物流：{order.expressCompanyName} | {order.trackingNumber}
+              <div className="text-sm text-slate-600">
+                收货人：{order.receiverName}（<span className="font-mono tabular-nums">{order.receiverPhone}</span>）·{' '}
+                {order.receiverProvince}
+                {order.receiverCity}
+                {order.receiverDistrict}
+                {order.receiverDetail}
+                {order.buyerRemark ? ` · 留言：${order.buyerRemark}` : ''}
               </div>
-            )}
-            {order.wechatShippingSyncError && (
-              <div className="text-xs text-rose-600">
-                微信同步异常：{order.wechatShippingSyncError}
-              </div>
-            )}
-            {order.abnormalPayNote && (
-              <div className="text-xs text-rose-600 font-semibold">
-                支付对账异常：{order.abnormalPayNote}
-              </div>
-            )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              {order.status === 'PENDING_SHIPMENT' && (
-                <button
-                  onClick={() => openShippingModal(order, 'ship')}
-                  className="rounded-full h-11 px-6 bg-slate-900 text-white font-bold text-xs cursor-pointer"
-                >
-                  录入物流并发货
-                </button>
-              )}
-              {order.status === 'SHIPPED' && (
-                <button
-                  onClick={() => openShippingModal(order, 'update')}
-                  className="rounded-full h-11 px-5 border border-slate-300 font-bold text-xs cursor-pointer"
-                >
-                  修改物流单号
-                </button>
-              )}
-              {order.wechatShippingSyncStatus === 'FAILED' && (
-                <button
-                  onClick={() => handleRetrySync(order.id)}
-                  className="rounded-full h-11 px-6 bg-rose-600 text-white font-bold text-xs cursor-pointer"
-                >
-                  重试同步微信发货
-                </button>
-              )}
-              {order.status === 'CANCELLED' &&
-                order.abnormalPayStatus === 'MANUAL_REFUND_REQUIRED' && (
-                  <button
-                    onClick={() => handleRetryAbnormalRefund(order.id)}
-                    className="rounded-full h-11 px-6 bg-rose-600 text-white font-bold text-xs cursor-pointer"
+              <div className="flex flex-wrap gap-2.5">
+                {order.items.map((item) => (
+                  <div
+                    key={item.id}
+                    className="rounded-2xl bg-slate-50 px-3.5 py-2 text-sm flex items-center gap-2"
                   >
-                    重试异常退款
+                    <span className="font-medium text-slate-900">{item.productTitle}</span>
+                    <span className="text-slate-500">
+                      ({item.skuSpecName}) × {item.quantity}
+                    </span>
+                  </div>
+                ))}
+              </div>
+
+              {order.trackingNumber && (
+                <div className="text-sm text-slate-700">
+                  物流：{order.expressCompanyName} |{' '}
+                  <span className="font-mono tabular-nums font-medium">{order.trackingNumber}</span>
+                </div>
+              )}
+              {order.wechatShippingSyncError && (
+                <div className="text-sm text-rose-600">
+                  微信同步异常：{order.wechatShippingSyncError}
+                </div>
+              )}
+              {order.abnormalPayNote && (
+                <div className="text-sm text-rose-600 font-medium">
+                  支付对账异常：{order.abnormalPayNote}
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2 pt-2">
+                {order.status === 'PENDING_SHIPMENT' && (
+                  <button
+                    onClick={() => openShippingModal(order, 'ship')}
+                    className="admin-btn-primary"
+                  >
+                    录入物流并发货
                   </button>
                 )}
+                {order.status === 'SHIPPED' && (
+                  <button
+                    onClick={() => openShippingModal(order, 'update')}
+                    className="admin-btn-secondary"
+                  >
+                    修改物流单号
+                  </button>
+                )}
+                {order.wechatShippingSyncStatus === 'FAILED' && (
+                  <button
+                    onClick={() => handleRetrySync(order.id)}
+                    className="rounded-full h-10 px-5 bg-rose-600 text-white text-sm font-bold hover:bg-rose-700 cursor-pointer transition"
+                  >
+                    重试同步微信发货
+                  </button>
+                )}
+                {order.status === 'CANCELLED' &&
+                  order.abnormalPayStatus === 'MANUAL_REFUND_REQUIRED' && (
+                    <button
+                      onClick={() => handleRetryAbnormalRefund(order.id)}
+                      className="rounded-full h-10 px-5 bg-rose-600 text-white text-sm font-bold hover:bg-rose-700 cursor-pointer transition"
+                    >
+                      重试异常退款
+                    </button>
+                  )}
+              </div>
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
-      <div className="flex justify-between items-center pt-2 text-xs text-slate-600">
+      <div className="flex justify-between items-center pt-2 text-sm text-slate-600">
         <span>共 {total} 条订单</span>
         <div className="flex items-center gap-2">
           <button
             disabled={page <= 1}
             onClick={() => setPage((p) => Math.max(1, p - 1))}
-            className="rounded-full h-9 px-4 border border-slate-300 font-bold disabled:opacity-40 cursor-pointer"
+            className="admin-btn-secondary h-9"
           >
             上一页
           </button>
-          <span className="tabular-nums font-semibold">
+          <span className="tabular-nums font-medium">
             第 {page} / {Math.max(1, Math.ceil(total / pageSize))} 页
           </span>
           <button
             disabled={page * pageSize >= total}
             onClick={() => setPage((p) => p + 1)}
-            className="rounded-full h-9 px-4 border border-slate-300 font-bold disabled:opacity-40 cursor-pointer"
+            className="admin-btn-secondary h-9"
           >
             下一页
           </button>
@@ -281,39 +283,42 @@ export function OrdersPage() {
             onSubmit={handleShipSubmit}
             className="w-full max-w-md rounded-[32px] bg-white p-8 shadow-2xl space-y-4"
           >
-            <h2 className="text-sm font-black">
+            <h2 className="admin-h2">
               {shippingModalMode === 'update' ? '修改物流单号并重推微信' : '录入快递单号'}
             </h2>
-            <select
-              value={expressCode}
-              onChange={(e) => setExpressCode(e.target.value)}
-              className="w-full h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
-            >
-              {companies.map((c) => (
-                <option key={c.code} value={c.code}>
-                  {c.name} ({c.code})
-                </option>
-              ))}
-            </select>
-            <input
-              value={trackingNo}
-              onChange={(e) => setTrackingNo(e.target.value)}
-              placeholder="请输入真实快递单号"
-              className="w-full h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
-              required
-            />
+            <div>
+              <label className="admin-label">快递公司</label>
+              <select
+                value={expressCode}
+                onChange={(e) => setExpressCode(e.target.value)}
+                className="admin-input w-full h-12"
+              >
+                {companies.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.name} ({c.code})
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="admin-label">快递单号</label>
+              <input
+                value={trackingNo}
+                onChange={(e) => setTrackingNo(e.target.value)}
+                placeholder="请输入真实快递单号"
+                className="admin-input w-full h-12 font-mono"
+                required
+              />
+            </div>
             <div className="flex justify-end gap-3 pt-2">
               <button
                 type="button"
                 onClick={() => setShippingOrderId(null)}
-                className="rounded-full h-11 px-5 text-xs font-bold cursor-pointer"
+                className="admin-btn-secondary"
               >
                 取消
               </button>
-              <button
-                type="submit"
-                className="rounded-full h-11 px-6 bg-slate-900 text-white font-bold text-xs cursor-pointer"
-              >
+              <button type="submit" className="admin-btn-primary">
                 {shippingModalMode === 'update' ? '保存并重推微信' : '确认发货并同步微信'}
               </button>
             </div>

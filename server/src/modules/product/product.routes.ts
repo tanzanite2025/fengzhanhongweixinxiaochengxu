@@ -9,6 +9,7 @@ import { AppError } from '../../lib/errors.js';
 import { validateUploadedImage } from '../../lib/image-validation.js';
 import { parseStringArrayJson } from '../../lib/json.js';
 import { AuthService } from '../auth/auth.service.js';
+import { PricingService } from '../promotion/pricing.service.js';
 
 const categoryBody = z.object({
   name: z.string().min(1).max(32),
@@ -18,10 +19,11 @@ const categoryBody = z.object({
 
 const skuInputSchema = z.object({
   id: z.number().int().positive().optional(),
-  skuCode: z.string().min(1).max(64),
+  skuCode: z.string().trim().max(64).optional().default(''),
   specName: z.string().min(1).max(64),
   specImageUrl: z.string().min(1).nullable().optional(),
   priceCents: z.number().int().positive(),
+  costPriceCents: z.number().int().min(0).nullable().optional(),
   originalPriceCents: z.number().int().positive().nullable().optional(),
   stock: z.number().int().min(0),
   isActive: z.boolean().default(true)
@@ -80,6 +82,7 @@ function formatProduct(product: {
     specName: string;
     specImageUrl: string | null;
     priceCents: number;
+    costPriceCents: number | null;
     originalPriceCents: number | null;
     stock: number;
     isActive: boolean;
@@ -108,8 +111,35 @@ export function registerProductRoutes(
   prisma: PrismaClient,
   authService: AuthService,
   config: AppConfig,
-  uploadDir: string
+  uploadDir: string,
+  pricingService: PricingService = new PricingService(prisma)
 ): void {
+  const attachPricing = async <T extends ReturnType<typeof formatProduct>>(
+    products: T[],
+    authHeader: string | undefined
+  ) => {
+    const userId = authService.tryExtractOptionalUserId(authHeader);
+    const allSkus = products.flatMap((p) =>
+      p.skus.map((s) => ({ id: s.id, productId: s.productId, priceCents: s.priceCents }))
+    );
+    const priceMap = await pricingService.resolveSkuPrices(allSkus, userId);
+
+    return products.map((p) => ({
+      ...p,
+      skus: p.skus.map((s) => {
+        const resolved = priceMap.get(s.id);
+        const { costPriceCents: _omitCost, ...publicSku } = s;
+        return {
+          ...publicSku,
+          effectivePriceCents: resolved ? resolved.finalUnitPriceCents : s.priceCents,
+          appliedPriceRule: resolved?.appliedPriceRule ?? 'ORIGINAL',
+          priceLabel: resolved?.priceLabel ?? null,
+          activityEndAt: resolved?.activityEndAt ?? null
+        };
+      })
+    }));
+  };
+
   // Public storefront: categories
   app.get('/api/categories', async () => {
     return prisma.category.findMany({
@@ -158,11 +188,12 @@ export function registerProductRoutes(
       })
     ]);
 
+    const formatted = await attachPricing(list.map(formatProduct), request.headers.authorization);
     return {
       total,
       page: query.page,
       pageSize: query.pageSize,
-      items: list.map(formatProduct)
+      items: formatted
     };
   });
 
@@ -186,7 +217,8 @@ export function registerProductRoutes(
     if (!product) {
       throw new AppError(404, 'PRODUCT_NOT_FOUND', '商品不存在或已下架');
     }
-    return formatProduct(product);
+    const [withPricing] = await attachPricing([formatProduct(product)], request.headers.authorization);
+    return withPricing;
   });
 
   // Admin: categories CRUD
@@ -262,7 +294,7 @@ export function registerProductRoutes(
     }
   );
 
-  // Admin: products CRUD
+  // Admin: products CRUD (with computed SKU priceMatrix from PricingService)
   app.get(
     '/api/admin/products',
     { preHandler: authService.requireAdminPermission('products:manage') },
@@ -275,7 +307,27 @@ export function registerProductRoutes(
         },
         orderBy: [{ sortOrder: 'desc' }, { id: 'desc' }]
       });
-      return list.map(formatProduct);
+
+      const allSkus = list.flatMap((p) =>
+        p.skus.map((s) => ({
+          id: s.id,
+          productId: s.productId,
+          priceCents: s.priceCents,
+          costPriceCents: s.costPriceCents
+        }))
+      );
+      const matrixMap = await pricingService.buildAdminSkuPriceMatrix(allSkus);
+
+      return list.map((p) => {
+        const base = formatProduct(p);
+        return {
+          ...base,
+          skus: base.skus.map((s) => ({
+            ...s,
+            priceMatrix: matrixMap.get(s.id) ?? null
+          }))
+        };
+      });
     }
   );
 
@@ -288,6 +340,93 @@ export function registerProductRoutes(
     if (!shippingRule) throw new AppError(400, 'SHIPPING_RULE_NOT_FOUND', '所选运费模板不存在');
   };
 
+  type ProductTx = Parameters<Parameters<PrismaClient['$transaction']>[0]>[0];
+
+  const generateUniqueSkuCode = async (
+    tx: ProductTx,
+    productId: number,
+    startSeq: number,
+    reserved: Set<string>,
+    excludeSkuId?: number
+  ): Promise<string> => {
+    let seq = Math.max(1, startSeq);
+    for (let attempt = 0; attempt < 200; attempt += 1) {
+      const candidate = `P${productId}-S${String(seq).padStart(2, '0')}`;
+      if (!reserved.has(candidate)) {
+        const hit = await tx.productSku.findUnique({
+          where: { skuCode: candidate },
+          select: { id: true }
+        });
+        if (!hit || hit.id === excludeSkuId) {
+          reserved.add(candidate);
+          return candidate;
+        }
+      }
+      seq += 1;
+    }
+    const fallback = `P${productId}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+    reserved.add(fallback);
+    return fallback;
+  };
+
+  const resolveAndAssertUniqueSkuCodes = async (
+    tx: ProductTx,
+    productId: number,
+    skus: Array<z.infer<typeof skuInputSchema>>
+  ): Promise<string[]> => {
+    const seen = new Set<string>();
+    const nonEmpty: Array<{ id?: number; code: string }> = [];
+
+    for (const s of skus) {
+      const code = s.skuCode.trim();
+      if (!code) continue;
+      if (seen.has(code)) {
+        throw new AppError(
+          400,
+          'DUPLICATE_SKU_CODE',
+          `当前商品中存在重复的 SKU 编码「${code}」，请修改后重试`
+        );
+      }
+      seen.add(code);
+      nonEmpty.push({ id: s.id, code });
+    }
+
+    if (nonEmpty.length > 0) {
+      const conflicts = await tx.productSku.findMany({
+        where: { skuCode: { in: nonEmpty.map((x) => x.code) } },
+        select: {
+          id: true,
+          skuCode: true,
+          specName: true,
+          product: { select: { title: true } }
+        }
+      });
+      const conflictByCode = new Map(conflicts.map((c) => [c.skuCode, c]));
+      for (const item of nonEmpty) {
+        const hit = conflictByCode.get(item.code);
+        if (hit && hit.id !== item.id) {
+          throw new AppError(
+            409,
+            'SKU_CODE_EXISTS',
+            `SKU 编码「${item.code}」已被商品「${hit.product.title} (${hit.specName})」占用，请更换其他编码`
+          );
+        }
+      }
+    }
+
+    const reserved = new Set<string>(seen);
+    const resolved: string[] = [];
+    for (let i = 0; i < skus.length; i += 1) {
+      const code = skus[i]!.skuCode.trim();
+      if (code) {
+        resolved.push(code);
+      } else {
+        resolved.push(await generateUniqueSkuCode(tx, productId, i + 1, reserved, skus[i]!.id));
+      }
+    }
+    return resolved;
+  };
+
   app.post(
     '/api/admin/products',
     { preHandler: authService.requireAdminPermission('products:manage') },
@@ -295,34 +434,47 @@ export function registerProductRoutes(
       const body = productBody.parse(request.body);
       await assertRefsExist(body.categoryId, body.shippingRuleId);
 
-      const created = await prisma.product.create({
-        data: {
-          categoryId: body.categoryId,
-          shippingRuleId: body.shippingRuleId,
-          title: body.title,
-          subtitle: body.subtitle ?? null,
-          coverUrl: body.coverUrl,
-          galleryUrls: JSON.stringify(body.galleryUrls),
-          descriptionHtml: body.descriptionHtml,
-          status: body.status,
-          sortOrder: body.sortOrder,
-          skus: {
-            create: body.skus.map((sku) => ({
-              skuCode: sku.skuCode,
+      const created = await prisma.$transaction(async (tx) => {
+        const product = await tx.product.create({
+          data: {
+            categoryId: body.categoryId,
+            shippingRuleId: body.shippingRuleId,
+            title: body.title,
+            subtitle: body.subtitle ?? null,
+            coverUrl: body.coverUrl,
+            galleryUrls: JSON.stringify(body.galleryUrls),
+            descriptionHtml: body.descriptionHtml,
+            status: body.status,
+            sortOrder: body.sortOrder
+          }
+        });
+
+        const resolvedCodes = await resolveAndAssertUniqueSkuCodes(tx, product.id, body.skus);
+        for (let i = 0; i < body.skus.length; i += 1) {
+          const sku = body.skus[i]!;
+          await tx.productSku.create({
+            data: {
+              productId: product.id,
+              skuCode: resolvedCodes[i]!,
               specName: sku.specName,
               specImageUrl: sku.specImageUrl ?? null,
               priceCents: sku.priceCents,
+              costPriceCents: sku.costPriceCents ?? null,
               originalPriceCents: sku.originalPriceCents ?? null,
               stock: sku.stock,
               isActive: sku.isActive
-            }))
-          }
-        },
-        include: {
-          category: { select: { id: true, name: true } },
-          shippingRule: true,
-          skus: true
+            }
+          });
         }
+
+        return tx.product.findUniqueOrThrow({
+          where: { id: product.id },
+          include: {
+            category: { select: { id: true, name: true } },
+            shippingRule: true,
+            skus: { orderBy: { id: 'asc' } }
+          }
+        });
       });
 
       return reply.status(201).send(formatProduct(created));
@@ -372,6 +524,8 @@ export function registerProductRoutes(
           }
         });
 
+        const resolvedCodes = await resolveAndAssertUniqueSkuCodes(tx, params.id, body.skus);
+
         const incomingIds = new Set(body.skus.filter((s) => s.id).map((s) => s.id as number));
         for (const oldSku of existing.skus) {
           if (!incomingIds.has(oldSku.id)) {
@@ -382,15 +536,18 @@ export function registerProductRoutes(
           }
         }
 
-        for (const sku of body.skus) {
+        for (let i = 0; i < body.skus.length; i += 1) {
+          const sku = body.skus[i]!;
+          const skuCode = resolvedCodes[i]!;
           if (sku.id) {
             await tx.productSku.update({
               where: { id: sku.id },
               data: {
-                skuCode: sku.skuCode,
+                skuCode,
                 specName: sku.specName,
                 specImageUrl: sku.specImageUrl ?? null,
                 priceCents: sku.priceCents,
+                costPriceCents: sku.costPriceCents ?? null,
                 originalPriceCents: sku.originalPriceCents ?? null,
                 stock: sku.stock,
                 isActive: sku.isActive
@@ -400,10 +557,11 @@ export function registerProductRoutes(
             await tx.productSku.create({
               data: {
                 productId: params.id,
-                skuCode: sku.skuCode,
+                skuCode,
                 specName: sku.specName,
                 specImageUrl: sku.specImageUrl ?? null,
                 priceCents: sku.priceCents,
+                costPriceCents: sku.costPriceCents ?? null,
                 originalPriceCents: sku.originalPriceCents ?? null,
                 stock: sku.stock,
                 isActive: sku.isActive
@@ -423,6 +581,63 @@ export function registerProductRoutes(
       });
 
       return formatProduct(updated);
+    }
+  );
+
+  // Admin: inline quick-update single SKU code (auto-generates unique code if blank)
+  app.patch(
+    '/api/admin/products/skus/:skuId/code',
+    { preHandler: authService.requireAdminPermission('products:manage') },
+    async (request) => {
+      const params = z.object({ skuId: z.coerce.number().int().positive() }).parse(request.params);
+      const body = z
+        .object({ skuCode: z.string().trim().max(64).optional().default('') })
+        .parse(request.body ?? {});
+
+      return prisma.$transaction(async (tx) => {
+        const target = await tx.productSku.findUnique({
+          where: { id: params.skuId },
+          select: { id: true, productId: true, specName: true }
+        });
+        if (!target) {
+          throw new AppError(404, 'SKU_NOT_FOUND', '商品规格不存在');
+        }
+
+        let nextCode = body.skuCode;
+        if (!nextCode) {
+          const siblingCount = await tx.productSku.count({
+            where: { productId: target.productId }
+          });
+          nextCode = await generateUniqueSkuCode(
+            tx,
+            target.productId,
+            siblingCount,
+            new Set(),
+            target.id
+          );
+        } else {
+          const conflict = await tx.productSku.findUnique({
+            where: { skuCode: nextCode },
+            select: {
+              id: true,
+              specName: true,
+              product: { select: { title: true } }
+            }
+          });
+          if (conflict && conflict.id !== target.id) {
+            throw new AppError(
+              409,
+              'SKU_CODE_EXISTS',
+              `SKU 编码「${nextCode}」已被商品「${conflict.product.title} (${conflict.specName})」占用，请更换其他编码`
+            );
+          }
+        }
+
+        return tx.productSku.update({
+          where: { id: target.id },
+          data: { skuCode: nextCode }
+        });
+      });
     }
   );
 

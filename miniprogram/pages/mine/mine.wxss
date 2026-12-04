@@ -53,3 +53,115 @@
   font-size: 26rpx;
   border-radius: 999rpx;
 }
+
+.badge-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 16rpx;
+}
+
+.member-pill {
+  background-color: rgba(255, 255, 255, 0.16);
+  color: #fde68a;
+  font-size: 22rpx;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+}
+
+.coupon-mask {
+  position: fixed;
+  inset: 0;
+  background-color: rgba(0, 0, 0, 0.5);
+  display: flex;
+  align-items: flex-end;
+  z-index: 99;
+}
+
+.coupon-panel {
+  width: 100%;
+  background-color: #ffffff;
+  border-radius: 28rpx 28rpx 0 0;
+  padding: 32rpx;
+  max-height: 75vh;
+  box-sizing: border-box;
+}
+
+.coupon-scroll {
+  max-height: 58vh;
+}
+
+.coupon-card {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 20rpx;
+  background-color: #f9fafb;
+  border-radius: 16rpx;
+  margin-bottom: 14rpx;
+}
+
+.coupon-name {
+  font-weight: 700;
+  font-size: 28rpx;
+}
+
+.claim-btn {
+  background-color: #111827;
+  color: #ffffff;
+  font-size: 24rpx;
+  padding: 12rpx 24rpx;
+  border-radius: 999rpx;
+}
+
+.claim-btn-disabled {
+  background-color: #e5e7eb;
+  color: #9ca3af;
+  font-size: 24rpx;
+  padding: 12rpx 24rpx;
+  border-radius: 999rpx;
+}
+
+.rule-summary-box {
+  background-color: #111827;
+  color: #ffffff;
+  padding: 22rpx;
+  border-radius: 18rpx;
+  margin-bottom: 16rpx;
+}
+
+.rule-summary-box .muted {
+  color: #d1d5db;
+}
+
+.rule-guide-box {
+  background-color: #f3f4f6;
+  padding: 20rpx;
+  border-radius: 18rpx;
+  margin-bottom: 16rpx;
+}
+
+.rule-guide-title {
+  font-weight: 700;
+  font-size: 26rpx;
+  margin-bottom: 8rpx;
+}
+
+.rule-line {
+  line-height: 1.6;
+  margin-top: 4rpx;
+}
+
+.rule-card-active {
+  border: 2rpx solid #111827;
+  background-color: #f3f4f6;
+}
+
+.rule-current-tag {
+  margin-left: 10rpx;
+  background-color: #111827;
+  color: #fde68a;
+  font-size: 20rpx;
+  padding: 2rpx 12rpx;
+  border-radius: 999rpx;
+}

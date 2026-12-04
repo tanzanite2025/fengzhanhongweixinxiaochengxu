@@ -1,0 +1,128 @@
+<view class="container">
+  <view wx:if="{{loading}}" class="card muted">正在验证员工身份...</view>
+
+  <view wx:elif="{{!isBound}}" class="card space-block">
+    <view class="title">绑定后台操作员身份</view>
+    <view class="muted">
+      请联系主管理员在网页后台「角色权限矩阵」点击「绑定微信」，扫描二维码或输入绑定口令完成关联。
+    </view>
+    <button class="primary-btn" bindtap="onScanBindCode">扫一扫绑定员工二维码</button>
+    <view class="input-row">
+      <input
+        class="text-input"
+        value="{{bindInput}}"
+        bindinput="onBindInput"
+        placeholder="或粘贴绑定口令（如 BIND:XXXXXX）"
+      />
+      <button class="secondary-btn" bindtap="onSubmitBindCode">确认绑定</button>
+    </view>
+  </view>
+
+  <view wx:else class="space-block">
+    <view class="card profile-card">
+      <view class="title">{{staff.displayName}}（{{staff.username}}）</view>
+      <view class="muted" style="margin-top: 8rpx;">
+        {{staff.isActive ? '操作员身份已激活 · 权限同步自角色权限矩阵' : '该操作员账号已被后台禁用'}}
+      </view>
+      <view class="perm-row">
+        <text wx:for="{{staff.permLabels}}" wx:key="*this" class="perm-pill">{{item}}</text>
+      </view>
+    </view>
+
+    <view class="card space-block">
+      <view class="section-title">网页管理后台扫码授权登录</view>
+      <view class="muted">扫描电脑端登录页「小程序扫码登录」二维码，手机确认即可免密进入后台</view>
+      <button class="primary-btn" bindtap="onScanLoginCode">扫一扫授权网页登录</button>
+      <view class="input-row">
+        <input
+          class="text-input"
+          value="{{loginSceneInput}}"
+          bindinput="onLoginSceneInput"
+          placeholder="或输入网页口令（LOGIN:XXXXXX）"
+        />
+        <button class="secondary-btn" bindtap="onSubmitLoginScene">确认授权</button>
+      </view>
+    </view>
+
+    <view wx:if="{{canViewDashboard && dashboard}}" class="card">
+      <view class="section-title" style="margin-bottom: 16rpx;">实时运营指标</view>
+      <view class="stats-grid">
+        <view class="stat-item">
+          <view class="stat-num">{{dashboard.pendingShipmentCount}}</view>
+          <view class="muted">待发货</view>
+        </view>
+        <view class="stat-item">
+          <view class="stat-num">{{dashboard.pendingAfterSalesCount}}</view>
+          <view class="muted">待审售后</view>
+        </view>
+        <view class="stat-item">
+          <view class="stat-num">{{dashboard.shippingSyncFailedCount}}</view>
+          <view class="muted">同步异常</view>
+        </view>
+      </view>
+    </view>
+
+    <view wx:if="{{canManageOrders}}" class="card space-block">
+      <view class="header-row">
+        <view class="section-title">待发货订单（{{orders.length}}）</view>
+        <text class="link-btn" bindtap="loadStaffWorkbench">刷新</text>
+      </view>
+
+      <view wx:if="{{orders.length === 0}}" class="muted">暂无待发货订单</view>
+
+      <view wx:for="{{orders}}" wx:key="id" class="order-card">
+        <view class="header-row">
+          <text class="mono-no">{{item.orderNo}}</text>
+          <text class="amount">¥{{item.totalText}}</text>
+        </view>
+        <view class="muted">
+          收货：{{item.receiverName}}（{{item.receiverPhone}}）· {{item.receiverProvince}}{{item.receiverCity}}{{item.receiverDistrict}}{{item.receiverDetail}}
+        </view>
+        <view class="item-list">
+          <view wx:for="{{item.items}}" wx:for-item="line" wx:key="id" class="item-line">
+            {{line.productTitle}}（{{line.skuSpecName}}）× {{line.quantity}}
+          </view>
+        </view>
+        <button class="primary-btn" data-id="{{item.id}}" data-no="{{item.orderNo}}" bindtap="openShipModal">
+          扫码 / 录入快递发货
+        </button>
+      </view>
+    </view>
+
+    <view wx:if="{{!canManageOrders && !canViewDashboard}}" class="card muted">
+      当前账号未在「角色权限矩阵」勾选订单发货或看板权限，如需手机端处理订单请联系管理员授权。
+    </view>
+  </view>
+
+  <view wx:if="{{shipOrderId}}" class="mask" bindtap="closeShipModal">
+    <view class="sheet" catchtap="">
+      <view class="section-title">发货订单 · {{shipOrderNo}}</view>
+      <view class="field-label">选择快递公司</view>
+      <picker
+        mode="selector"
+        range="{{companies}}"
+        range-key="name"
+        value="{{selectedCompanyIdx}}"
+        bindchange="onCompanyChange"
+      >
+        <view class="picker-box">{{companies[selectedCompanyIdx].name}}</view>
+      </picker>
+
+      <view class="field-label">快递单号（支持直接扫快递单条形码）</view>
+      <view class="input-row">
+        <input
+          class="text-input"
+          value="{{trackingNumber}}"
+          bindinput="onTrackingInput"
+          placeholder="请输入或扫码快递单号"
+        />
+        <button class="secondary-btn" bindtap="onScanTrackingCode">扫条码</button>
+      </view>
+
+      <view class="btn-pair">
+        <button class="secondary-btn" bindtap="closeShipModal">取消</button>
+        <button class="primary-btn" bindtap="onConfirmShip">确认发货并同步微信</button>
+      </view>
+    </view>
+  </view>
+</view>

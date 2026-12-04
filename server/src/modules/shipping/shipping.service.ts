@@ -27,27 +27,53 @@ function normalizeProvinceKey(raw: string): string {
     .trim();
 }
 
-function isProvinceExcluded(excludedProvinces: string[], receiverProvince: string): boolean {
-  const rawTarget = receiverProvince.trim();
-  const keyTarget = normalizeProvinceKey(rawTarget);
-  if (keyTarget.length === 0) return false;
+function normalizeCityKey(raw: string): string {
+  return raw
+    .trim()
+    .replace(/(自治州|地区|盟|市)$/u, '')
+    .trim();
+}
+
+function matchesNormalizedName(keyTarget: string, keyExcluded: string): boolean {
+  if (keyExcluded.length === 0 || keyTarget.length === 0) return false;
+  if (keyTarget === keyExcluded) return true;
+  // Require >= 2 chars before substring match so 1-char typos like "内" cannot falsely match "内蒙古"
+  return keyExcluded.length >= 2 && keyTarget.length >= 2 && keyTarget.includes(keyExcluded);
+}
+
+function isProvinceExcluded(
+  excludedProvinces: string[],
+  receiverProvince: string,
+  receiverCity = ''
+): boolean {
+  const keyProvTarget = normalizeProvinceKey(receiverProvince);
+  if (keyProvTarget.length === 0) return false;
+  const keyCityTarget = normalizeCityKey(receiverCity);
 
   return excludedProvinces.some((excluded) => {
-    const keyExcluded = normalizeProvinceKey(excluded);
-    if (keyExcluded.length === 0) return false;
-    if (keyTarget === keyExcluded) return true;
-    // Require >= 2 chars before substring match so 1-char typos like "内" cannot falsely match "内蒙古"
-    return keyExcluded.length >= 2 && keyTarget.length >= 2 && keyTarget.includes(keyExcluded);
+    const trimmed = excluded.trim();
+    const slashIdx = trimmed.indexOf('/');
+    if (slashIdx === -1) {
+      return matchesNormalizedName(keyProvTarget, normalizeProvinceKey(trimmed));
+    }
+    const provPart = trimmed.slice(0, slashIdx);
+    const cityPart = trimmed.slice(slashIdx + 1);
+    return (
+      matchesNormalizedName(keyProvTarget, normalizeProvinceKey(provPart)) &&
+      matchesNormalizedName(keyCityTarget, normalizeCityKey(cityPart))
+    );
   });
 }
 
 /**
  * Calculate deterministic shipping fee grouped by ShippingRule.
- * Throws AppError if any item cannot be delivered to the target province.
+ * Supports both province-level ("西藏") and city-level ("广东/深圳市") exclusions.
+ * Throws AppError if any item cannot be delivered to the target province/city.
  */
 export function calculateShippingFee(
   items: ShippableLineItem[],
-  receiverProvince: string
+  receiverProvince: string,
+  receiverCity = ''
 ): ShippingCalculationResult {
   if (items.length === 0) {
     throw new AppError(400, 'EMPTY_ITEMS', '结算商品不能为空');
@@ -63,11 +89,14 @@ export function calculateShippingFee(
       item.shippingRule.excludedProvinces,
       `ShippingRule(${item.shippingRule.id}).excludedProvinces`
     );
-    if (isProvinceExcluded(excluded, receiverProvince)) {
+    if (isProvinceExcluded(excluded, receiverProvince, receiverCity)) {
+      const displayRegion = receiverCity
+        ? `${receiverProvince} ${receiverCity}`.trim()
+        : receiverProvince;
       throw new AppError(
         400,
         'REGION_NOT_DELIVERABLE',
-        `商品「${item.productTitle}」暂不支持配送至：${receiverProvince}`
+        `商品「${item.productTitle}」暂不支持配送至：${displayRegion}`
       );
     }
 

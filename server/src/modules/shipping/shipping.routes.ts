@@ -11,8 +11,20 @@ const shippingRuleBody = z.object({
   baseFeeCents: z.number().int().min(0),
   extraItemFeeCents: z.number().int().min(0),
   freeThresholdCents: z.number().int().min(0).nullable(),
-  excludedProvinces: z.array(z.string().min(1)).default([])
+  excludedProvinces: z.array(z.string().trim().min(1)).default([])
 });
+
+function sanitizeExcludedRegions(list: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const raw of list) {
+    const trimmed = raw.trim();
+    if (!trimmed || seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    result.push(trimmed);
+  }
+  return result;
+}
 
 /**
  * Register shipping rule management routes.
@@ -42,6 +54,7 @@ export function registerShippingRoutes(
     { preHandler: authService.requireAdminPermission('shipping:manage') },
     async (request, reply) => {
       const body = shippingRuleBody.parse(request.body);
+      const excluded = sanitizeExcludedRegions(body.excludedProvinces);
       const created = await prisma.$transaction(async (tx) => {
         if (body.isDefault) {
           await tx.shippingRule.updateMany({ data: { isDefault: false } });
@@ -53,7 +66,7 @@ export function registerShippingRoutes(
             baseFeeCents: body.baseFeeCents,
             extraItemFeeCents: body.extraItemFeeCents,
             freeThresholdCents: body.freeThresholdCents,
-            excludedProvinces: JSON.stringify(body.excludedProvinces)
+            excludedProvinces: JSON.stringify(excluded)
           }
         });
       });
@@ -74,6 +87,7 @@ export function registerShippingRoutes(
     async (request) => {
       const params = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
       const body = shippingRuleBody.parse(request.body);
+      const excluded = sanitizeExcludedRegions(body.excludedProvinces);
 
       const exists = await prisma.shippingRule.findUnique({ where: { id: params.id } });
       if (!exists) {
@@ -92,7 +106,7 @@ export function registerShippingRoutes(
             baseFeeCents: body.baseFeeCents,
             extraItemFeeCents: body.extraItemFeeCents,
             freeThresholdCents: body.freeThresholdCents,
-            excludedProvinces: JSON.stringify(body.excludedProvinces)
+            excludedProvinces: JSON.stringify(excluded)
           }
         });
       });

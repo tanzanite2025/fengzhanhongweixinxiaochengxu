@@ -4,6 +4,7 @@ import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { AppError, CriticalError } from '../../lib/errors.js';
 import { AuthService } from '../auth/auth.service.js';
+import { releaseUserCouponInTx } from '../promotion/pricing.service.js';
 import { verifyAndDecryptWechatCallback } from '../wechat-pay/wechat-callback.js';
 import {
   WechatPayService,
@@ -469,7 +470,7 @@ async function finalizeOrderRefundInTx(
 ): Promise<void> {
   const order = await tx.order.findUnique({
     where: { id: orderId },
-    select: { totalAmountCents: true, shippedAt: true }
+    select: { totalAmountCents: true, shippedAt: true, userCouponId: true }
   });
   if (!order) {
     return;
@@ -481,6 +482,11 @@ async function finalizeOrderRefundInTx(
   });
   if (updated.count === 0) {
     return;
+  }
+
+  // Release coupon on full unshipped refund if still within validity window
+  if (order.shippedAt === null && afterSaleInfo.refundAmountCents === order.totalAmountCents) {
+    await releaseUserCouponInTx(tx, order.userCouponId);
   }
 
   // Only restore inventory and salesCount when goods return to warehouse (RETURN_AND_REFUND / unshipped / full refund).

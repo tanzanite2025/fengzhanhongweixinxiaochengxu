@@ -61,7 +61,8 @@ Page({
       });
 
       const mapped: DisplayProduct[] = res.items.map((p) => {
-        const minCents = p.skus.length > 0 ? p.skus[0].priceCents : 0;
+        const firstSku = p.skus.length > 0 ? p.skus[0] : null;
+        const minCents = firstSku ? (firstSku.effectivePriceCents ?? firstSku.priceCents) : 0;
         return {
           ...p,
           minPriceText: formatPrice(minCents)

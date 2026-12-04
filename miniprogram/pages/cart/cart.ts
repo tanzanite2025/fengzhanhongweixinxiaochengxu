@@ -25,13 +25,14 @@ Page({
       let totalCents = 0;
       let selectedCount = 0;
       const items: DisplayCartItem[] = list.map((item) => {
+        const activePrice = item.sku.effectivePriceCents ?? item.sku.priceCents;
         if (item.selected && item.available) {
-          totalCents += item.sku.priceCents * item.quantity;
+          totalCents += activePrice * item.quantity;
           selectedCount += 1;
         }
         return {
           ...item,
-          priceText: formatPrice(item.sku.priceCents)
+          priceText: formatPrice(activePrice)
         };
       });
       this.setData({

@@ -13,7 +13,7 @@ export interface ProductFormState {
   descriptionHtml: string;
   status: 'ON_SALE' | 'OFF_SALE';
   sortOrder: number;
-  skus: Array<ProductSku & { priceYuan: string }>;
+  skus: Array<ProductSku & { priceYuan: string; costYuan: string }>;
 }
 
 interface ProductEditorModalProps {
@@ -96,6 +96,30 @@ export function ProductEditorModal({
     setError('');
     setSaving(true);
     try {
+      const parsedSkus = form.skus.map((s) => {
+        const priceCents = Math.round(Number(s.priceYuan) * 100);
+        if (!Number.isFinite(priceCents) || priceCents <= 0) {
+          throw new Error(`规格「${s.specName || s.skuCode}」售价必须大于 0`);
+        }
+        let costPriceCents: number | null = null;
+        if (s.costYuan.trim() !== '') {
+          const parsedCost = Math.round(Number(s.costYuan) * 100);
+          if (!Number.isFinite(parsedCost) || parsedCost < 0) {
+            throw new Error(`规格「${s.specName || s.skuCode}」成本价必须为非负有效数字`);
+          }
+          costPriceCents = parsedCost;
+        }
+        return {
+          ...(s.id ? { id: s.id } : {}),
+          skuCode: s.skuCode.trim(),
+          specName: s.specName.trim(),
+          priceCents,
+          costPriceCents,
+          stock: Number(s.stock),
+          isActive: s.isActive
+        };
+      });
+
       const gallery = form.galleryUrls.length > 0 ? form.galleryUrls : [form.coverUrl];
       const payload = {
         categoryId: form.categoryId,
@@ -107,14 +131,7 @@ export function ProductEditorModal({
         descriptionHtml: form.descriptionHtml,
         status: form.status,
         sortOrder: form.sortOrder,
-        skus: form.skus.map((s) => ({
-          ...(s.id ? { id: s.id } : {}),
-          skuCode: s.skuCode.trim(),
-          specName: s.specName.trim(),
-          priceCents: Math.round(Number(s.priceYuan) * 100),
-          stock: Number(s.stock),
-          isActive: s.isActive
-        }))
+        skus: parsedSkus
       };
 
       if (form.id) {
@@ -144,10 +161,10 @@ export function ProductEditorModal({
         onSubmit={handleSubmit}
         className="w-full max-w-3xl rounded-[32px] bg-white p-8 shadow-2xl space-y-5 my-8 max-h-[90vh] overflow-y-auto"
       >
-        <h2 className="text-sm font-black">{form.id ? '编辑商品信息' : '新增实物商品'}</h2>
+        <h2 className="admin-h2">{form.id ? '编辑商品信息' : '新增实物商品'}</h2>
 
         {error && (
-          <div className="rounded-2xl bg-rose-500/10 px-4 py-3 text-xs font-semibold text-rose-600">
+          <div className="rounded-2xl bg-rose-500/10 px-4 py-3 text-sm font-medium text-rose-600">
             {error}
           </div>
         )}
@@ -157,19 +174,19 @@ export function ProductEditorModal({
             value={form.title}
             onChange={(e) => setForm({ ...form, title: e.target.value })}
             placeholder="商品标题"
-            className="h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+            className="admin-input h-12"
             required
           />
           <input
             value={form.subtitle}
             onChange={(e) => setForm({ ...form, subtitle: e.target.value })}
             placeholder="副标题卖点"
-            className="h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+            className="admin-input h-12"
           />
           <select
             value={form.categoryId}
             onChange={(e) => setForm({ ...form, categoryId: Number(e.target.value) })}
-            className="h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+            className="admin-input h-12"
           >
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
@@ -180,7 +197,7 @@ export function ProductEditorModal({
           <select
             value={form.shippingRuleId}
             onChange={(e) => setForm({ ...form, shippingRuleId: Number(e.target.value) })}
-            className="h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+            className="admin-input h-12"
           >
             {shippingRules.map((r) => (
               <option key={r.id} value={r.id}>
@@ -195,10 +212,10 @@ export function ProductEditorModal({
             value={form.coverUrl}
             onChange={(e) => setForm({ ...form, coverUrl: e.target.value })}
             placeholder="封面主图 URL"
-            className="flex-1 min-w-[220px] h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+            className="admin-input flex-1 min-w-[220px] h-12"
             required
           />
-          <label className="rounded-full h-11 px-4 bg-slate-200 inline-flex items-center text-xs font-bold cursor-pointer">
+          <label className="rounded-full h-11 px-5 bg-slate-200 hover:bg-slate-300 inline-flex items-center text-sm font-bold text-slate-800 cursor-pointer transition">
             上传封面
             <input
               type="file"
@@ -216,7 +233,7 @@ export function ProductEditorModal({
             onChange={(e) =>
               setForm({ ...form, status: e.target.value as 'ON_SALE' | 'OFF_SALE' })
             }
-            className="h-12 rounded-2xl border-none bg-slate-100 px-4 text-sm"
+            className="admin-input h-12"
           >
             <option value="ON_SALE">上架销售</option>
             <option value="OFF_SALE">下架仓库</option>
@@ -225,10 +242,10 @@ export function ProductEditorModal({
 
         <div className="space-y-2">
           <div className="flex flex-wrap justify-between items-center gap-2">
-            <span className="text-xs font-bold text-slate-500">
+            <span className="admin-label mb-0">
               详情页轮播图（{form.galleryUrls.length} 张）
             </span>
-            <label className="rounded-full h-9 px-4 bg-slate-100 inline-flex items-center text-xs font-bold cursor-pointer">
+            <label className="rounded-full h-9 px-4 bg-slate-100 hover:bg-slate-200 inline-flex items-center text-xs font-bold text-slate-700 cursor-pointer transition">
               + 上传轮播图
               <input
                 type="file"
@@ -247,12 +264,12 @@ export function ProductEditorModal({
               value={newGalleryUrl}
               onChange={(e) => setNewGalleryUrl(e.target.value)}
               placeholder="或粘贴图片 URL 后点添加"
-              className="flex-1 h-11 rounded-2xl border-none bg-slate-100 px-4 text-xs"
+              className="admin-input flex-1"
             />
             <button
               type="button"
               onClick={handleAddGalleryUrl}
-              className="rounded-full h-11 px-4 bg-slate-200 text-xs font-bold cursor-pointer"
+              className="rounded-full h-11 px-5 bg-slate-200 hover:bg-slate-300 text-sm font-bold text-slate-800 cursor-pointer transition"
             >
               添加图片
             </button>
@@ -280,7 +297,7 @@ export function ProductEditorModal({
         </div>
 
         <div className="space-y-2">
-          <span className="block text-xs font-bold text-slate-500">
+          <span className="admin-label mb-0">
             商品详情介绍（支持 HTML 标签或纯文本）
           </span>
           <textarea
@@ -288,13 +305,13 @@ export function ProductEditorModal({
             value={form.descriptionHtml}
             onChange={(e) => setForm({ ...form, descriptionHtml: e.target.value })}
             placeholder="<p>输入商品材质、规格参数、售后保障说明</p>"
-            className="w-full rounded-2xl border-none bg-slate-100 p-4 text-xs"
+            className="w-full rounded-2xl border-none bg-slate-100 p-4 text-sm text-slate-900 outline-none focus:ring-2 focus:ring-slate-900/20"
           />
         </div>
 
         <div className="space-y-2">
           <div className="flex justify-between items-center">
-            <span className="text-xs font-bold text-slate-500">SKU 规格配置</span>
+            <span className="admin-label mb-0">SKU 规格与成本配置（编码留空将自动生成，也可随时手改）</span>
             <button
               type="button"
               onClick={() =>
@@ -303,34 +320,61 @@ export function ProductEditorModal({
                   skus: [
                     ...form.skus,
                     {
-                      skuCode: `SKU-${Date.now()}-${form.skus.length}`,
+                      skuCode: '',
                       specName: '新规格',
                       priceCents: 1000,
                       priceYuan: '10.00',
+                      costPriceCents: null,
+                      costYuan: '',
                       stock: 10,
                       isActive: true
                     }
                   ]
                 })
               }
-              className="text-xs font-bold text-slate-900 cursor-pointer"
+              className="text-sm font-bold text-slate-900 hover:text-slate-700 cursor-pointer"
             >
               + 添加规格行
             </button>
           </div>
+          <div className="grid grid-cols-12 gap-2 px-1 text-xs font-bold text-slate-500">
+            <div className="col-span-3">SKU编码（可留空自动生成）</div>
+            <div className="col-span-2">规格名称</div>
+            <div className="col-span-2">售价(元)</div>
+            <div className="col-span-2">成本价(元, 可空)</div>
+            <div className="col-span-1">库存</div>
+            <div className="col-span-1 text-center">状态</div>
+            <div className="col-span-1 text-center">操作</div>
+          </div>
           {form.skus.map((sku, idx) => (
             <div key={idx} className="grid grid-cols-12 gap-2 items-center">
-              <input
-                value={sku.skuCode}
-                onChange={(e) => {
-                  const next = [...form.skus];
-                  next[idx] = { ...sku, skuCode: e.target.value };
-                  setForm({ ...form, skus: next });
-                }}
-                placeholder="SKU编码"
-                className="col-span-3 h-11 rounded-2xl border-none bg-slate-100 px-3 text-xs"
-                required
-              />
+              <div className="col-span-3 flex items-center gap-1">
+                <input
+                  value={sku.skuCode}
+                  onChange={(e) => {
+                    const next = [...form.skus];
+                    next[idx] = { ...sku, skuCode: e.target.value };
+                    setForm({ ...form, skus: next });
+                  }}
+                  placeholder={form.id ? `留空生成 P${form.id}-S${String(idx + 1).padStart(2, '0')}` : '留空自动生成'}
+                  className="admin-input w-full px-3 font-mono"
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = [...form.skus];
+                    const generated = form.id
+                      ? `P${form.id}-S${String(idx + 1).padStart(2, '0')}`
+                      : '';
+                    next[idx] = { ...sku, skuCode: generated };
+                    setForm({ ...form, skus: next });
+                  }}
+                  title="清空或按当前商品编号重置为自动编码"
+                  className="shrink-0 rounded-xl bg-slate-200 hover:bg-slate-300 px-2.5 h-11 text-xs font-bold text-slate-700 cursor-pointer transition"
+                >
+                  自动
+                </button>
+              </div>
               <input
                 value={sku.specName}
                 onChange={(e) => {
@@ -339,12 +383,13 @@ export function ProductEditorModal({
                   setForm({ ...form, skus: next });
                 }}
                 placeholder="规格名称"
-                className="col-span-3 h-11 rounded-2xl border-none bg-slate-100 px-3 text-xs"
+                className="admin-input col-span-2 px-3"
                 required
               />
               <input
                 type="number"
                 step="0.01"
+                min="0.01"
                 value={sku.priceYuan}
                 onChange={(e) => {
                   const next = [...form.skus];
@@ -352,11 +397,25 @@ export function ProductEditorModal({
                   setForm({ ...form, skus: next });
                 }}
                 placeholder="售价(元)"
-                className="col-span-2 h-11 rounded-2xl border-none bg-slate-100 px-3 text-xs"
+                className="admin-input col-span-2 px-3 tabular-nums"
                 required
               />
               <input
                 type="number"
+                step="0.01"
+                min="0"
+                value={sku.costYuan}
+                onChange={(e) => {
+                  const next = [...form.skus];
+                  next[idx] = { ...sku, costYuan: e.target.value };
+                  setForm({ ...form, skus: next });
+                }}
+                placeholder="成本(可空)"
+                className="admin-input col-span-2 px-3 tabular-nums"
+              />
+              <input
+                type="number"
+                min="0"
                 value={sku.stock}
                 onChange={(e) => {
                   const next = [...form.skus];
@@ -364,10 +423,10 @@ export function ProductEditorModal({
                   setForm({ ...form, skus: next });
                 }}
                 placeholder="库存"
-                className="col-span-2 h-11 rounded-2xl border-none bg-slate-100 px-3 text-xs"
+                className="admin-input col-span-1 px-2.5 tabular-nums"
                 required
               />
-              <label className="col-span-1 text-[11px] flex items-center justify-center gap-1 cursor-pointer">
+              <label className="col-span-1 text-xs font-medium text-slate-700 flex items-center justify-center gap-1 cursor-pointer">
                 <input
                   type="checkbox"
                   checked={sku.isActive}
@@ -382,7 +441,7 @@ export function ProductEditorModal({
               <button
                 type="button"
                 onClick={() => handleRemoveSku(idx)}
-                className="col-span-1 text-xs font-bold text-rose-600 cursor-pointer"
+                className="col-span-1 text-sm font-bold text-rose-600 cursor-pointer"
               >
                 删
               </button>
@@ -394,14 +453,14 @@ export function ProductEditorModal({
           <button
             type="button"
             onClick={onClose}
-            className="rounded-full h-11 px-6 text-xs font-bold cursor-pointer"
+            className="admin-btn-secondary"
           >
             取消
           </button>
           <button
             type="submit"
             disabled={saving}
-            className="rounded-full h-11 px-6 bg-slate-900 text-white font-bold text-xs disabled:opacity-50 cursor-pointer"
+            className="admin-btn-primary"
           >
             {saving ? '保存中...' : '保存商品'}
           </button>

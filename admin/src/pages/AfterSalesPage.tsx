@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { adminFetch, formatYuan } from '../lib/api';
+import { getAfterSaleStatusMeta } from '../lib/labels';
 import type { AdminAfterSale } from '../types';
 
 export function AfterSalesPage() {
@@ -81,91 +82,90 @@ export function AfterSalesPage() {
   };
 
   return (
-    <div className="flex flex-col gap-8">
-      <div className="rounded-[32px] border border-dashed border-slate-300 bg-slate-100/60 p-6">
-        <h1 className="text-lg font-black">售后审核与原路退款</h1>
-        <p className="text-xs font-semibold text-slate-500 mt-1">
+    <div className="admin-page">
+      <div className="admin-header">
+        <h1 className="admin-h1">售后审核与原路退款</h1>
+        <p className="admin-subtitle">
           审核通过将直接调用微信支付 V3 退款接口原路退回并自动回滚库存
         </p>
       </div>
 
       {error && (
-        <div className="rounded-[24px] bg-rose-500/10 p-4 text-sm font-semibold text-rose-600">
+        <div className="rounded-[24px] bg-rose-500/10 p-4 text-sm font-medium text-rose-600">
           {error}
         </div>
       )}
 
       <div className="space-y-4">
         {items.length === 0 && (
-          <div className="rounded-[24px] border border-dashed border-slate-300 bg-white p-8 text-center text-sm text-slate-500">
+          <div className="admin-card p-8 text-center text-sm text-slate-500">
             暂无售后申请
           </div>
         )}
-        {items.map((item) => (
-          <div
-            key={item.id}
-            className="rounded-[24px] border border-dashed border-slate-300 bg-white p-6 flex flex-wrap justify-between items-center gap-4"
-          >
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="tabular-nums text-xs font-bold">{item.afterSaleNo}</span>
-                <span
-                  className={`rounded-full h-5 px-2.5 inline-flex items-center text-[11px] font-bold ${
-                    item.status === 'REFUND_FAILED'
-                      ? 'bg-rose-500/10 text-rose-600'
-                      : item.status === 'REFUNDED'
-                        ? 'bg-emerald-500/10 text-emerald-600'
-                        : 'bg-amber-500/10 text-amber-600'
-                  }`}
-                >
-                  {item.status}
-                </span>
-                <span className="text-xs text-slate-500">原订单：{item.order.orderNo}</span>
-              </div>
-              <div className="text-sm font-semibold mt-1">
-                退款金额：¥{formatYuan(item.refundAmountCents)} · 原因：{item.reason}
-              </div>
-              {item.rejectReason && (
-                <div className="text-xs text-rose-600 mt-1">说明：{item.rejectReason}</div>
-              )}
-            </div>
-
-            {item.status === 'PENDING_REVIEW' && (
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleReject(item.id)}
-                  className="rounded-full h-11 px-5 border border-slate-300 font-bold text-xs cursor-pointer"
-                >
-                  驳回申请
-                </button>
-                <button
-                  onClick={() => handleApprove(item)}
-                  className="rounded-full h-11 px-6 bg-slate-900 text-white font-bold text-xs cursor-pointer"
-                >
-                  同意并原路退款
-                </button>
-              </div>
-            )}
-            {(item.status === 'APPROVED_REFUNDING' || item.status === 'REFUND_FAILED') && (
-              <div className="flex gap-2">
-                <button
-                  onClick={() => handleSyncRefund(item.id)}
-                  className="rounded-full h-11 px-5 border border-slate-300 font-bold text-xs cursor-pointer"
-                >
-                  同步微信退款进度
-                </button>
-                {item.status === 'REFUND_FAILED' && (
-                  <button
-                    onClick={() => handleRetryRefund(item)}
-                    className="rounded-full h-11 px-5 bg-rose-600 text-white font-bold text-xs cursor-pointer"
-                  >
-                    更换单号重发退款
-                  </button>
+        {items.map((item) => {
+          const statusMeta = getAfterSaleStatusMeta(item.status);
+          return (
+            <div
+              key={item.id}
+              className="admin-card flex flex-wrap justify-between items-center gap-4"
+            >
+              <div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <span className="font-mono tabular-nums text-sm font-bold text-slate-900">
+                    {item.afterSaleNo}
+                  </span>
+                  <span className={`admin-badge ${statusMeta.className}`}>
+                    {statusMeta.label}
+                  </span>
+                  <span className="text-xs text-slate-500">
+                    原订单：<span className="font-mono tabular-nums">{item.order.orderNo}</span>
+                  </span>
+                </div>
+                <div className="text-sm font-medium text-slate-800 mt-1.5 tabular-nums">
+                  退款金额：¥{formatYuan(item.refundAmountCents)} · 原因：{item.reason}
+                </div>
+                {item.rejectReason && (
+                  <div className="text-sm text-rose-600 mt-1">说明：{item.rejectReason}</div>
                 )}
               </div>
-            )}
-          </div>
-        ))}
+
+              {item.status === 'PENDING_REVIEW' && (
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => handleReject(item.id)}
+                    className="admin-btn-secondary"
+                  >
+                    驳回申请
+                  </button>
+                  <button
+                    onClick={() => handleApprove(item)}
+                    className="admin-btn-primary"
+                  >
+                    同意并原路退款
+                  </button>
+                </div>
+              )}
+              {(item.status === 'APPROVED_REFUNDING' || item.status === 'REFUND_FAILED') && (
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => handleSyncRefund(item.id)}
+                    className="admin-btn-secondary"
+                  >
+                    同步微信退款进度
+                  </button>
+                  {item.status === 'REFUND_FAILED' && (
+                    <button
+                      onClick={() => handleRetryRefund(item)}
+                      className="rounded-full h-10 px-5 bg-rose-600 text-white text-sm font-bold hover:bg-rose-700 cursor-pointer transition"
+                    >
+                      更换单号重发退款
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

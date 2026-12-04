@@ -162,9 +162,22 @@ Page({
         });
       }
 
-      await apiRequest({ url: `/api/orders/${order.id}/confirm-receipt`, method: 'POST' });
-      wx.showToast({ title: '已确认收货', icon: 'success' });
+      const confirmRes = await apiRequest<{
+        memberUpgrade?: {
+          upgraded: boolean;
+          newLevelName: string | null;
+        };
+      }>({ url: `/api/orders/${order.id}/confirm-receipt`, method: 'POST' });
       await this.loadDetail(order.id);
+      if (confirmRes.memberUpgrade?.upgraded && confirmRes.memberUpgrade.newLevelName) {
+        wx.showModal({
+          title: '交易成功 · 会员已升级',
+          content: `恭喜您已升级为「${confirmRes.memberUpgrade.newLevelName}」，可在“我的”页面查看会员折扣与权益说明。`,
+          showCancel: false
+        });
+      } else {
+        wx.showToast({ title: '已确认收货', icon: 'success' });
+      }
     } catch (err: unknown) {
       wx.showToast({ title: err instanceof Error ? err.message : '操作失败', icon: 'none' });
     }

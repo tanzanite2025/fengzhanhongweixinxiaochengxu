@@ -3,6 +3,7 @@ import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import { AppError, CriticalError } from '../../lib/errors.js';
 import { AuthService } from '../auth/auth.service.js';
+import { PricingService } from '../promotion/pricing.service.js';
 
 const addCartBody = z.object({
   skuId: z.number().int().positive(),
@@ -20,7 +21,8 @@ const updateCartBody = z.object({
 export function registerCartRoutes(
   app: FastifyInstance,
   prisma: PrismaClient,
-  authService: AuthService
+  authService: AuthService,
+  pricingService: PricingService = new PricingService(prisma)
 ): void {
   app.get('/api/cart', { preHandler: authService.requireUserAuth }, async (request) => {
     if (!request.authUserId) throw new CriticalError('authUserId missing');
@@ -38,11 +40,21 @@ export function registerCartRoutes(
       orderBy: { updatedAt: 'desc' }
     });
 
+    const priceMap = await pricingService.resolveSkuPrices(
+      items.map((item) => ({
+        id: item.sku.id,
+        productId: item.sku.productId,
+        priceCents: item.sku.priceCents
+      })),
+      request.authUserId
+    );
+
     return items.map((item) => {
       const available =
         item.sku.isActive &&
         item.sku.product.status === 'ON_SALE' &&
         item.sku.stock >= item.quantity;
+      const resolved = priceMap.get(item.sku.id);
       return {
         id: item.id,
         skuId: item.skuId,
@@ -59,6 +71,8 @@ export function registerCartRoutes(
           specName: item.sku.specName,
           specImageUrl: item.sku.specImageUrl,
           priceCents: item.sku.priceCents,
+          effectivePriceCents: resolved ? resolved.finalUnitPriceCents : item.sku.priceCents,
+          priceLabel: resolved?.priceLabel ?? null,
           stock: item.sku.stock
         },
         product: item.sku.product

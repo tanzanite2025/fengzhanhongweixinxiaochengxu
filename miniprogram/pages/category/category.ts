@@ -74,10 +74,14 @@ Page({
         url: `/api/products?categoryId=${categoryId}&page=${nextPage}&pageSize=${PAGE_SIZE}`,
         requireAuth: false
       });
-      const mapped: CategoryProduct[] = res.items.map((p) => ({
-        ...p,
-        minPriceText: formatPrice(p.skus.length > 0 ? p.skus[0].priceCents : 0)
-      }));
+      const mapped: CategoryProduct[] = res.items.map((p) => {
+        const firstSku = p.skus.length > 0 ? p.skus[0] : null;
+        const minCents = firstSku ? (firstSku.effectivePriceCents ?? firstSku.priceCents) : 0;
+        return {
+          ...p,
+          minPriceText: formatPrice(minCents)
+        };
+      });
       const merged = reset ? mapped : [...this.data.products, ...mapped];
       this.setData({
         products: merged,

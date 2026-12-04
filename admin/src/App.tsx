@@ -10,12 +10,22 @@ import { AdminUsersPage } from './pages/AdminUsersPage';
 import { AfterSalesPage } from './pages/AfterSalesPage';
 import { DashboardPage } from './pages/DashboardPage';
 import { LoginPage } from './pages/LoginPage';
+import { MembersPage } from './pages/MembersPage';
 import { OrdersPage } from './pages/OrdersPage';
 import { ProductsPage } from './pages/ProductsPage';
+import { PromotionsPage } from './pages/PromotionsPage';
 import { ShippingRulesPage } from './pages/ShippingRulesPage';
 import type { AdminProfile } from './types';
 
-type TabKey = 'dashboard' | 'products' | 'shipping' | 'orders' | 'after_sales' | 'admin_users';
+type TabKey =
+  | 'dashboard'
+  | 'products'
+  | 'shipping'
+  | 'promotions'
+  | 'members'
+  | 'orders'
+  | 'after_sales'
+  | 'admin_users';
 
 interface NavItem {
   key: TabKey;
@@ -27,6 +37,8 @@ const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: '运营看板', requiredPerm: 'dashboard:view' },
   { key: 'products', label: '商品管理', requiredPerm: 'products:manage' },
   { key: 'shipping', label: '运费模板', requiredPerm: 'shipping:manage' },
+  { key: 'promotions', label: '活动中心', requiredPerm: 'promotions:manage' },
+  { key: 'members', label: '会员管理', requiredPerm: 'members:manage' },
   { key: 'orders', label: '订单与发货', requiredPerm: 'orders:manage' },
   { key: 'after_sales', label: '售后退款', requiredPerm: 'after_sales:manage' },
   { key: 'admin_users', label: '权限矩阵', requiredPerm: 'admin_users:manage' }
@@ -92,7 +104,7 @@ export function App() {
 
   if (authError) {
     return (
-      <div className="p-8 text-rose-600 font-semibold">
+      <div className="p-8 text-sm font-bold text-rose-600">
         {authError}
       </div>
     );
@@ -108,11 +120,11 @@ export function App() {
     <div className="min-h-screen flex bg-slate-50">
       <aside className="w-64 bg-white border-r border-dashed border-slate-200 p-6 flex flex-col justify-between">
         <div>
-          <div className="text-base font-black text-slate-900">
-            MALL CONSOLE
+          <div className="text-lg font-bold tracking-tight text-slate-900">
+            微信商城管理台
           </div>
-          <div className="text-xs font-semibold text-slate-500 mt-1 mb-8">
-            {profile.displayName} ({profile.username})
+          <div className="text-sm text-slate-500 mt-1 mb-8">
+            {profile.displayName} <span className="font-mono text-xs text-slate-400">({profile.username})</span>
           </div>
 
           <nav className="space-y-2">
@@ -120,7 +132,7 @@ export function App() {
               <button
                 key={item.key}
                 onClick={() => setActiveTab(item.key)}
-                className={`w-full text-left rounded-full h-11 px-5 text-xs font-bold cursor-pointer transition ${
+                className={`w-full text-left rounded-full h-11 px-5 text-sm font-bold cursor-pointer transition ${
                   activeTab === item.key
                     ? 'bg-slate-900 text-white'
                     : 'text-slate-600 hover:bg-slate-100'
@@ -135,13 +147,13 @@ export function App() {
         <div className="space-y-2">
           <button
             onClick={() => setShowChangePwd(true)}
-            className="w-full rounded-full h-11 px-5 border border-dashed border-slate-300 text-xs font-bold text-slate-700 hover:bg-slate-100 cursor-pointer"
+            className="w-full rounded-full h-11 px-5 border border-dashed border-slate-300 text-sm font-bold text-slate-700 hover:bg-slate-100 cursor-pointer transition"
           >
             修改密码
           </button>
           <button
             onClick={() => logoutToLogin()}
-            className="w-full rounded-full h-11 px-5 border border-dashed border-slate-300 text-xs font-bold text-slate-600 cursor-pointer"
+            className="w-full rounded-full h-11 px-5 border border-dashed border-slate-300 text-sm font-bold text-slate-600 hover:bg-slate-100 cursor-pointer transition"
           >
             退出登录
           </button>
@@ -164,6 +176,12 @@ export function App() {
         )}
         {activeTab === 'shipping' && profile.permissions.includes('shipping:manage') && (
           <ShippingRulesPage />
+        )}
+        {activeTab === 'promotions' && profile.permissions.includes('promotions:manage') && (
+          <PromotionsPage />
+        )}
+        {activeTab === 'members' && profile.permissions.includes('members:manage') && (
+          <MembersPage />
         )}
         {activeTab === 'orders' && profile.permissions.includes('orders:manage') && <OrdersPage />}
         {activeTab === 'after_sales' && profile.permissions.includes('after_sales:manage') && (

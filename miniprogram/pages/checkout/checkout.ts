@@ -1,7 +1,7 @@
 import { formatPrice } from '../../utils/format';
 import { executeOrderPayment } from '../../utils/payment';
 import { apiRequest } from '../../utils/request';
-import type { AddressDto } from '../../utils/types';
+import type { AddressDto, UserCouponDto } from '../../utils/types';
 
 interface CheckoutLine {
   skuId: number;
@@ -16,11 +16,19 @@ interface PreviewResponse {
     productTitle: string;
     skuSpecName: string;
     skuImageUrl: string;
+    originalUnitPriceCents: number;
     unitPriceCents: number;
+    appliedPriceRule: string;
+    priceLabel: string | null;
     quantity: number;
     subtotalCents: number;
   }>;
+  originalItemsAmountCents: number;
   itemsAmountCents: number;
+  memberDiscountCents: number;
+  activityDiscountCents: number;
+  couponDiscountCents: number;
+  appliedCoupon: { userCouponId: number; title: string; couponDiscountCents: number } | null;
   shippingFeeCents: number;
   totalAmountCents: number;
 }
@@ -32,8 +40,15 @@ Page({
     address: null as AddressDto | null,
     previewItems: [] as Array<PreviewResponse['items'][number] & { unitPriceText: string }>,
     itemsAmountText: '0.00',
+    memberDiscountText: '',
+    activityDiscountText: '',
+    couponDiscountText: '',
     shippingFeeText: '0.00',
     totalAmountText: '0.00',
+    availableCoupons: [] as UserCouponDto[],
+    selectedUserCouponId: null as number | null,
+    selectedCouponLabel: '暂无可用优惠券',
+    memberGrowthTip: '',
     previewError: '',
     buyerRemark: '',
     submitting: false
@@ -89,6 +104,9 @@ Page({
         this.setData({
           previewItems: [],
           itemsAmountText: '0.00',
+          memberDiscountText: '',
+          activityDiscountText: '',
+          couponDiscountText: '',
           shippingFeeText: '0.00',
           totalAmountText: '0.00'
         });
@@ -100,9 +118,35 @@ Page({
         method: 'POST',
         data: {
           addressId: address.id,
-          items: this.data.items
+          items: this.data.items,
+          ...(this.data.selectedUserCouponId ? { userCouponId: this.data.selectedUserCouponId } : {})
         }
       });
+
+      const previewProductIds = [...new Set(preview.items.map((i) => i.productId))];
+      const [mineCoupons, memberProfile] = await Promise.all([
+        apiRequest<UserCouponDto[]>({
+          url: `/api/coupons/mine?status=UNUSED&itemsAmountCents=${preview.itemsAmountCents}&productIds=${previewProductIds.join(',')}`
+        }),
+        apiRequest<{
+          isMember: boolean;
+          memberLevel: { name: string } | null;
+        }>({ url: '/api/member/me' }).catch(() => null)
+      ]);
+      const usableCoupons = mineCoupons.filter((c) => c.usableForOrder);
+
+      let selectedCouponLabel =
+        usableCoupons.length > 0 ? `${usableCoupons.length} 张可用，点击选择` : '暂无可用优惠券';
+      if (preview.appliedCoupon) {
+        selectedCouponLabel = `${preview.appliedCoupon.title}（-¥${formatPrice(preview.couponDiscountCents)}）`;
+      }
+
+      const memberGrowthTip =
+        memberProfile && !memberProfile.isMember
+          ? '非会员客户 · 本单确认收货交易成功后可自动升级为会员'
+          : memberProfile?.memberLevel
+            ? `当前会员身份：${memberProfile.memberLevel.name}`
+            : '';
 
       this.setData({
         previewItems: preview.items.map((item) => ({
@@ -110,8 +154,17 @@ Page({
           unitPriceText: formatPrice(item.unitPriceCents)
         })),
         itemsAmountText: formatPrice(preview.itemsAmountCents),
+        memberDiscountText:
+          preview.memberDiscountCents > 0 ? formatPrice(preview.memberDiscountCents) : '',
+        activityDiscountText:
+          preview.activityDiscountCents > 0 ? formatPrice(preview.activityDiscountCents) : '',
+        couponDiscountText:
+          preview.couponDiscountCents > 0 ? formatPrice(preview.couponDiscountCents) : '',
         shippingFeeText: formatPrice(preview.shippingFeeCents),
         totalAmountText: formatPrice(preview.totalAmountCents),
+        availableCoupons: usableCoupons,
+        selectedCouponLabel,
+        memberGrowthTip,
         previewError: ''
       });
     } catch (err: unknown) {
@@ -120,11 +173,38 @@ Page({
         previewError: msg,
         previewItems: [],
         itemsAmountText: '0.00',
+        memberDiscountText: '',
+        activityDiscountText: '',
+        couponDiscountText: '',
         shippingFeeText: '0.00',
         totalAmountText: '0.00'
       });
       wx.showToast({ title: msg, icon: 'none' });
     }
+  },
+
+  onPickCoupon() {
+    const usable = this.data.availableCoupons;
+    if (usable.length === 0) {
+      wx.showToast({ title: '当前订单暂无可用优惠券', icon: 'none' });
+      return;
+    }
+    const labels = [
+      '不使用优惠券',
+      ...usable.map((c) =>
+        c.template.discountType === 'AMOUNT_OFF'
+          ? `${c.template.title}（减¥${formatPrice(c.template.discountAmountCents ?? 0)}）`
+          : `${c.template.title}（${((c.template.discountBps ?? 10000) / 1000).toFixed(1)}折）`
+      )
+    ];
+    wx.showActionSheet({
+      itemList: labels,
+      success: (res) => {
+        const picked = res.tapIndex === 0 ? null : usable[res.tapIndex - 1].id;
+        this.setData({ selectedUserCouponId: picked });
+        this.loadAddressAndPreview();
+      }
+    });
   },
 
   onRemarkInput(e: WechatMiniprogram.Input) {
@@ -157,6 +237,7 @@ Page({
           addressId: this.data.address.id,
           items: this.data.items,
           fromCart: this.data.fromCart,
+          ...(this.data.selectedUserCouponId ? { userCouponId: this.data.selectedUserCouponId } : {}),
           ...(this.data.buyerRemark.trim() ? { buyerRemark: this.data.buyerRemark.trim() } : {})
         }
       });

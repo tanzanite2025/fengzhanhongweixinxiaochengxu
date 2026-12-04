@@ -12,10 +12,15 @@ import { registerAfterSaleRoutes } from './modules/after-sale/after-sale.routes.
 import { registerAuthRoutes } from './modules/auth/auth.routes.js';
 import { AuthService } from './modules/auth/auth.service.js';
 import { registerCartRoutes } from './modules/cart/cart.routes.js';
+import { registerMemberRoutes } from './modules/member/member.routes.js';
+import { MemberService } from './modules/member/member.service.js';
 import { registerOrderRoutes } from './modules/order/order.routes.js';
 import { OrderService } from './modules/order/order.service.js';
 import { registerProductRoutes } from './modules/product/product.routes.js';
+import { PricingService } from './modules/promotion/pricing.service.js';
+import { registerPromotionRoutes } from './modules/promotion/promotion.routes.js';
 import { registerShippingRoutes } from './modules/shipping/shipping.routes.js';
+import { registerStaffRoutes } from './modules/staff/staff.routes.js';
 import { WechatPayService } from './modules/wechat-pay/wechat-pay.service.js';
 import { WechatShippingService } from './modules/wechat-shipping/wechat-shipping.service.js';
 
@@ -134,17 +139,29 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   }));
 
   const authService = new AuthService(prisma, config);
+  const memberService = new MemberService(prisma);
+  const pricingService = new PricingService(prisma, memberService);
   const wechatPay = new WechatPayService(config);
   const wechatShipping = new WechatShippingService(config);
-  const orderService = new OrderService(prisma, config, wechatPay, wechatShipping);
+  const orderService = new OrderService(
+    prisma,
+    config,
+    wechatPay,
+    wechatShipping,
+    pricingService,
+    memberService
+  );
 
   registerAuthRoutes(app, prisma, authService);
   registerShippingRoutes(app, prisma, authService);
-  registerProductRoutes(app, prisma, authService, config, uploadDir);
-  registerCartRoutes(app, prisma, authService);
+  registerProductRoutes(app, prisma, authService, config, uploadDir, pricingService);
+  registerMemberRoutes(app, prisma, authService, memberService);
+  registerPromotionRoutes(app, prisma, authService, pricingService);
+  registerCartRoutes(app, prisma, authService, pricingService);
   registerAddressRoutes(app, prisma, authService);
   registerOrderRoutes(app, prisma, config, authService, orderService, wechatPay);
   registerAfterSaleRoutes(app, prisma, authService, wechatPay);
+  registerStaffRoutes(app, prisma, authService, orderService);
 
   return { app, orderService };
 }

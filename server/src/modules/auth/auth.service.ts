@@ -12,6 +12,8 @@ export const ALL_ADMIN_PERMISSIONS = [
   'products:manage',
   'categories:manage',
   'shipping:manage',
+  'promotions:manage',
+  'members:manage',
   'orders:manage',
   'after_sales:manage',
   'admin_users:manage'
@@ -33,6 +35,12 @@ declare module 'fastify' {
   interface FastifyRequest {
     authUserId?: number;
     authAdmin?: {
+      id: number;
+      username: string;
+      displayName: string;
+      permissions: string[];
+    };
+    authStaff?: {
       id: number;
       username: string;
       displayName: string;
@@ -151,6 +159,14 @@ export class AuthService {
     return { token, userId: user.id };
   }
 
+  public issueAdminToken(admin: { id: number; passwordHash: string }): {
+    token: string;
+    adminId: number;
+  } {
+    const token = this.signToken(admin.id, 'ADMIN', passwordFingerprint(admin.passwordHash));
+    return { token, adminId: admin.id };
+  }
+
   /**
    * Authenticate an admin user strictly validating username/password and returning only token and adminId.
    */
@@ -172,8 +188,22 @@ export class AuthService {
       throw new AppError(401, 'INVALID_CREDENTIALS', '账号或密码错误');
     }
 
-    const token = this.signToken(admin.id, 'ADMIN', passwordFingerprint(admin.passwordHash));
-    return { token, adminId: admin.id };
+    return this.issueAdminToken(admin);
+  }
+
+  /**
+   * Optionally extract userId from Authorization header if a valid USER bearer token is present.
+   * Returns null when no header is supplied or token is invalid (used for public catalog pricing).
+   */
+  public tryExtractOptionalUserId(headerValue: string | undefined): number | null {
+    if (!headerValue) return null;
+    const [scheme, token] = headerValue.split(' ');
+    if (scheme !== 'Bearer' || !token) return null;
+    try {
+      return this.verifyTokenPayload(token, 'USER').sub;
+    } catch {
+      return null;
+    }
   }
 
   /**
@@ -235,6 +265,49 @@ export class AuthService {
         id: admin.id,
         username: admin.username,
         displayName: admin.displayName,
+        permissions
+      };
+    };
+  };
+
+  /**
+   * Fastify preHandler middleware for Mini Program bound staff endpoints.
+   * Authenticates the WeChat buyer token, resolves the bound AdminUser, and enforces the Role Permission Matrix.
+   */
+  public requireStaffPermission = (requiredPermission?: AdminPermission) => {
+    return async (request: FastifyRequest, reply: FastifyReply): Promise<void> => {
+      await this.requireUserAuth(request, reply);
+      if (!request.authUserId) {
+        throw new CriticalError('authUserId missing after requireUserAuth');
+      }
+
+      const staff = await this.prisma.adminUser.findUnique({
+        where: { boundUserId: request.authUserId },
+        select: {
+          id: true,
+          username: true,
+          displayName: true,
+          permissions: true,
+          isActive: true
+        }
+      });
+
+      if (!staff) {
+        throw new AppError(403, 'STAFF_NOT_BOUND', '当前微信尚未绑定后台操作员身份');
+      }
+      if (!staff.isActive) {
+        throw new AppError(403, 'ACCOUNT_DISABLED', '关联的操作员账号已被禁用');
+      }
+
+      const permissions = parseStringArrayJson(staff.permissions, `AdminUser(${staff.id}).permissions`);
+      if (requiredPermission && !permissions.includes(requiredPermission)) {
+        throw new AppError(403, 'FORBIDDEN', `当前操作员缺少权限: ${requiredPermission}`);
+      }
+
+      request.authStaff = {
+        id: staff.id,
+        username: staff.username,
+        displayName: staff.displayName,
         permissions
       };
     };

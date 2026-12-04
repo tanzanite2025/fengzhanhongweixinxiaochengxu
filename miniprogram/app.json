@@ -9,7 +9,8 @@
     "pages/order-detail/order-detail",
     "pages/address/address",
     "pages/mine/mine",
-    "pages/legal/legal"
+    "pages/legal/legal",
+    "pages/staff/staff"
   ],
   "window": {
     "backgroundTextStyle": "dark",

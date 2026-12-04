@@ -9,7 +9,11 @@
 
   <view class="card detail-head">
     <view class="detail-price-row">
-      <view class="price detail-price">¥{{selectedPriceText}}</view>
+      <view style="display:flex;align-items:baseline;gap:12rpx;">
+        <view class="price detail-price">¥{{selectedPriceText}}</view>
+        <view wx:if="{{selectedOriginalPriceText}}" class="muted" style="text-decoration:line-through;">¥{{selectedOriginalPriceText}}</view>
+        <view wx:if="{{selectedPriceLabel}}" style="font-size:22rpx;background:#111827;color:#fff;padding:4rpx 12rpx;border-radius:999rpx;">{{selectedPriceLabel}}</view>
+      </view>
       <view class="muted">已售 {{product.salesCount}} 件</view>
     </view>
     <view class="detail-title">{{product.title}}</view>

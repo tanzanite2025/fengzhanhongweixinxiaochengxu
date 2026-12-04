@@ -8,30 +8,91 @@ datasource db {
 }
 
 model User {
-  id         Int              @id @default(autoincrement())
-  openId     String           @unique
-  unionId    String?
-  nickname   String?
-  avatarUrl  String?
-  phone      String?
-  createdAt  DateTime         @default(now())
-  updatedAt  DateTime         @updatedAt
-  addresses  UserAddress[]
-  cartItems  CartItem[]
-  orders     Order[]
-  afterSales AfterSaleOrder[]
+  id             Int              @id @default(autoincrement())
+  openId         String           @unique
+  unionId        String?
+  nickname       String?
+  avatarUrl      String?
+  phone          String?
+  memberLevelId  Int?
+  memberExpireAt DateTime?
+  createdAt      DateTime         @default(now())
+  updatedAt      DateTime         @updatedAt
+  memberLevel    MemberLevel?     @relation(fields: [memberLevelId], references: [id])
+  addresses      UserAddress[]
+  cartItems      CartItem[]
+  orders         Order[]
+  afterSales     AfterSaleOrder[]
+  coupons        UserCoupon[]
+  boundAdmin     AdminUser?
+  memberLogs     MemberLevelLog[]
+}
+
+model MemberLevel {
+  id                 Int                     @id @default(autoincrement())
+  name               String                  @unique
+  code               String                  @unique
+  discountBps        Int                     @default(10000) // 10000 = 原价(10折), 9000 = 9折
+  minCompletedOrders Int                     @default(0) // 晋级所需最少成功交易订单数
+  minSpendCents      Int                     @default(0) // 晋级所需最低累计成交金额(分)
+  autoUpgradeEnabled Boolean                 @default(true) // true=成交达标自动晋级, false=仅人工授予
+  description        String?
+  isDefault          Boolean                 @default(false)
+  isActive           Boolean                 @default(true)
+  sortOrder          Int                     @default(0)
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  users              User[]
+  skuPrices          ProductSkuMemberPrice[]
+}
+
+model MemberLevelLog {
+  id              Int      @id @default(autoincrement())
+  userId          Int
+  fromLevelId     Int?
+  fromLevelName   String?
+  toLevelId       Int?
+  toLevelName     String?
+  source          String   // AUTO_TRADE | ADMIN_MANUAL | RECALCULATE
+  orderId         Int?
+  operatorAdminId Int?
+  reason          String?
+  createdAt       DateTime @default(now())
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, createdAt])
+  @@index([source, createdAt])
 }
 
 model AdminUser {
-  id           Int      @id @default(autoincrement())
-  username     String   @unique
-  passwordHash String
-  displayName  String
-  role         String   @default("OPERATOR") // SUPER_ADMIN | OPERATOR
-  permissions  String   // JSON array of allowed route/module keys
-  isActive     Boolean  @default(true)
-  createdAt    DateTime @default(now())
-  updatedAt    DateTime @updatedAt
+  id                  Int       @id @default(autoincrement())
+  username            String    @unique
+  passwordHash        String
+  displayName         String
+  role                String    @default("OPERATOR") // SUPER_ADMIN | OPERATOR
+  permissions         String    // JSON array of allowed route/module keys
+  isActive            Boolean   @default(true)
+  boundUserId         Int?      @unique
+  boundWechatOpenId   String?   @unique
+  boundWechatNickname String?
+  boundAt             DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+  boundUser           User?     @relation(fields: [boundUserId], references: [id], onDelete: SetNull)
+}
+
+model AdminWechatSession {
+  id                Int      @id @default(autoincrement())
+  scene             String   @unique
+  kind              String   // BIND | WEB_LOGIN
+  status            String   @default("PENDING") // PENDING | CONFIRMED | CONSUMED | EXPIRED | CANCELLED
+  targetAdminId     Int?
+  confirmedByUserId Int?
+  expiresAt         DateTime
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  @@index([kind, status, expiresAt])
 }
 
 model Category {
@@ -58,39 +119,145 @@ model ShippingRule {
 }
 
 model Product {
-  id              Int          @id @default(autoincrement())
+  id              Int                   @id @default(autoincrement())
   categoryId      Int
   shippingRuleId  Int
   title           String
   subtitle        String?
   coverUrl        String
-  galleryUrls     String       @default("[]") // JSON string[]
-  descriptionHtml String       @default("")
-  status          String       @default("ON_SALE") // ON_SALE | OFF_SALE
-  sortOrder       Int          @default(0)
-  salesCount      Int          @default(0)
-  createdAt       DateTime     @default(now())
-  updatedAt       DateTime     @updatedAt
-  category        Category     @relation(fields: [categoryId], references: [id])
-  shippingRule    ShippingRule @relation(fields: [shippingRuleId], references: [id])
+  galleryUrls     String                @default("[]") // JSON string[]
+  descriptionHtml String                @default("")
+  status          String                @default("ON_SALE") // ON_SALE | OFF_SALE
+  sortOrder       Int                   @default(0)
+  salesCount      Int                   @default(0)
+  createdAt       DateTime              @default(now())
+  updatedAt       DateTime              @updatedAt
+  category        Category              @relation(fields: [categoryId], references: [id])
+  shippingRule    ShippingRule          @relation(fields: [shippingRuleId], references: [id])
   skus            ProductSku[]
+  discountItems   ProductDiscountItem[]
 }
 
 model ProductSku {
-  id                 Int        @id @default(autoincrement())
+  id                 Int                     @id @default(autoincrement())
   productId          Int
-  skuCode            String     @unique
+  skuCode            String                  @unique
   specName           String
   specImageUrl       String?
   priceCents         Int
+  costPriceCents     Int?
   originalPriceCents Int?
   stock              Int
-  isActive           Boolean    @default(true)
-  createdAt          DateTime   @default(now())
-  updatedAt          DateTime   @updatedAt
-  product            Product    @relation(fields: [productId], references: [id], onDelete: Cascade)
+  isActive           Boolean                 @default(true)
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  product            Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
   cartItems          CartItem[]
   orderItems         OrderItem[]
+  memberPrices       ProductSkuMemberPrice[]
+  discountItems      ProductDiscountItem[]
+}
+
+model ProductSkuMemberPrice {
+  id               Int         @id @default(autoincrement())
+  skuId            Int
+  memberLevelId    Int
+  memberPriceCents Int
+  createdAt        DateTime    @default(now())
+  updatedAt        DateTime    @updatedAt
+  sku              ProductSku  @relation(fields: [skuId], references: [id], onDelete: Cascade)
+  memberLevel      MemberLevel @relation(fields: [memberLevelId], references: [id], onDelete: Cascade)
+
+  @@unique([skuId, memberLevelId])
+}
+
+model ProductDiscountActivity {
+  id                   Int                   @id @default(autoincrement())
+  title                String
+  startAt              DateTime
+  endAt                DateTime
+  stackWithMemberPrice Boolean               @default(false)
+  isActive             Boolean               @default(true)
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+  items                ProductDiscountItem[]
+
+  @@index([isActive, startAt, endAt])
+}
+
+model ProductDiscountItem {
+  id                 Int                     @id @default(autoincrement())
+  activityId         Int
+  productId          Int
+  skuId              Int?
+  discountType       String                  // FIXED_PRICE | PERCENT_OFF
+  discountPriceCents Int?
+  discountBps        Int?
+  createdAt          DateTime                @default(now())
+  updatedAt          DateTime                @updatedAt
+  activity           ProductDiscountActivity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+  product            Product                 @relation(fields: [productId], references: [id], onDelete: Cascade)
+  sku                ProductSku?             @relation(fields: [skuId], references: [id], onDelete: Cascade)
+
+  @@index([activityId])
+  @@index([productId])
+  @@index([skuId])
+}
+
+model CouponTemplate {
+  id                   Int          @id @default(autoincrement())
+  title                String
+  couponKind           String       @default("GENERAL") // GENERAL | NEW_CUSTOMER
+  discountType         String       @default("AMOUNT_OFF") // AMOUNT_OFF | PERCENT_OFF
+  minOrderCents        Int          @default(0)
+  discountAmountCents  Int?
+  discountBps          Int?
+  maxDiscountCents     Int?
+  applicableProductIds String       @default("[]") // JSON number[], [] = 全店通用
+  totalStock           Int          // -1 = 无限量, >= 0 = 有限发放量
+  issuedCount         Int          @default(0)
+  perUserLimit        Int          @default(1)
+  receiveStartAt      DateTime
+  receiveEndAt        DateTime
+  validType           String       @default("FIXED_RANGE") // FIXED_RANGE | DAYS_AFTER_CLAIM
+  validStartAt        DateTime?
+  validEndAt          DateTime?
+  validDays           Int?
+  isActive            Boolean      @default(true)
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+  userCoupons         UserCoupon[]
+
+  @@index([isActive, receiveStartAt, receiveEndAt])
+}
+
+model UserCoupon {
+  id         Int            @id @default(autoincrement())
+  userId     Int
+  templateId Int
+  status     String         @default("UNUSED") // UNUSED | USED | EXPIRED
+  claimedAt  DateTime       @default(now())
+  validFrom  DateTime
+  validUntil DateTime
+  orderId    Int?
+  usedAt     DateTime?
+  createdAt  DateTime       @default(now())
+  updatedAt  DateTime       @updatedAt
+  user       User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  template   CouponTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+
+  @@index([userId, status])
+  @@index([templateId, userId])
+}
+
+model PricingRuleConfig {
+  id                  Int      @id @default(1)
+  itemVsMemberMode    String   @default("LOWEST_ONLY") // LOWEST_ONLY | ACTIVITY_FIRST | MEMBER_FIRST | STACK_ACTIVITY_FIRST | STACK_MEMBER_FIRST
+  couponStackPolicy   String   @default("ALLOW_WITH_DISCOUNTS") // ALLOW_WITH_DISCOUNTS | EXCLUDE_ACTIVITY_ITEMS | EXCLUSIVE_BEST
+  discountOrderMode   String   @default("PERCENT_THEN_AMOUNT") // PERCENT_THEN_AMOUNT | AMOUNT_THEN_PERCENT
+  couponPriorityOrder String   @default("[\"NEW_CUSTOMER\",\"PERCENT_OFF\",\"AMOUNT_OFF\"]") // JSON string[]
+  minPayRatioBps      Int      @default(0) // 最低实付比例万分比（0=仅保底1分钱，5000=最低不低于原价5折）
+  updatedAt           DateTime @updatedAt
 }
 
 model CartItem {
@@ -127,7 +294,12 @@ model Order {
   orderNo                  String           @unique
   userId                   Int
   status                   String           // PENDING_PAYMENT | PENDING_SHIPMENT | SHIPPED | COMPLETED | CANCELLED | REFUND_REQUESTED | REFUNDED
+  originalItemsAmountCents Int              @default(0)
   itemsAmountCents         Int
+  memberDiscountCents      Int              @default(0)
+  activityDiscountCents    Int              @default(0)
+  couponDiscountCents      Int              @default(0)
+  userCouponId             Int?
   shippingFeeCents         Int
   totalAmountCents         Int
   receiverName             String
@@ -171,10 +343,12 @@ model OrderItem {
   skuId          Int
   productTitle   String
   skuSpecName    String
-  skuImageUrl    String
-  unitPriceCents Int
-  quantity       Int
-  subtotalCents  Int
+  skuImageUrl            String
+  originalUnitPriceCents Int        @default(0)
+  unitPriceCents         Int
+  appliedPriceRule       String     @default("ORIGINAL") // ORIGINAL | MEMBER_PRICE | ACTIVITY_DISCOUNT | STACKED
+  quantity               Int
+  subtotalCents          Int
   order          Order      @relation(fields: [orderId], references: [id], onDelete: Cascade)
   sku            ProductSku @relation(fields: [skuId], references: [id])
 }

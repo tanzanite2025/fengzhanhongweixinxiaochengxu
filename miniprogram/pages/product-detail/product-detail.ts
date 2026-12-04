@@ -9,6 +9,8 @@ Page({
     bannerImages: [] as string[],
     selectedSku: null as ProductSkuDto | null,
     selectedPriceText: '0.00',
+    selectedOriginalPriceText: '',
+    selectedPriceLabel: '',
     shippingHint: '',
     quantity: 1,
     showSkuModal: false,
@@ -54,11 +56,18 @@ Page({
       const bannerImages =
         product.galleryUrls.length > 0 ? product.galleryUrls : [product.coverUrl];
 
+      const effectiveCents = defaultSku
+        ? (defaultSku.effectivePriceCents ?? defaultSku.priceCents)
+        : 0;
+      const showOrigin = Boolean(defaultSku && effectiveCents < defaultSku.priceCents);
+
       this.setData({
         product,
         bannerImages,
         selectedSku: defaultSku,
-        selectedPriceText: defaultSku ? formatPrice(defaultSku.priceCents) : '0.00',
+        selectedPriceText: defaultSku ? formatPrice(effectiveCents) : '0.00',
+        selectedOriginalPriceText: showOrigin && defaultSku ? formatPrice(defaultSku.priceCents) : '',
+        selectedPriceLabel: defaultSku?.priceLabel ?? '',
         shippingHint,
         loading: false
       });
@@ -86,9 +95,12 @@ Page({
     if (!product) return;
     const sku = product.skus.find((s) => s.id === skuId) ?? null;
     if (!sku) return;
+    const effectiveCents = sku.effectivePriceCents ?? sku.priceCents;
     this.setData({
       selectedSku: sku,
-      selectedPriceText: formatPrice(sku.priceCents),
+      selectedPriceText: formatPrice(effectiveCents),
+      selectedOriginalPriceText: effectiveCents < sku.priceCents ? formatPrice(sku.priceCents) : '',
+      selectedPriceLabel: sku.priceLabel ?? '',
       quantity: Math.min(this.data.quantity, Math.max(1, sku.stock))
     });
   },

@@ -3,6 +3,8 @@ import type { PrismaClient } from '@prisma/client';
 import type { AppConfig } from '../../config/env.js';
 import { AppError, CriticalError } from '../../lib/errors.js';
 import { calculateShippingFee } from '../shipping/shipping.service.js';
+import { MemberService } from '../member/member.service.js';
+import { PricingService, releaseUserCouponInTx } from '../promotion/pricing.service.js';
 import { type JsapiPayClientParams, WechatPayService } from '../wechat-pay/wechat-pay.service.js';
 import { WechatShippingService } from '../wechat-shipping/wechat-shipping.service.js';
 
@@ -17,6 +19,7 @@ export interface CreateOrderInput {
   items: OrderLineInput[];
   fromCart: boolean;
   buyerRemark?: string;
+  userCouponId?: number;
 }
 
 function generateOrderNo(prefix: string): string {
@@ -45,13 +48,20 @@ export class OrderService {
     private readonly prisma: PrismaClient,
     private readonly config: AppConfig,
     private readonly wechatPay: WechatPayService,
-    private readonly wechatShipping: WechatShippingService
+    private readonly wechatShipping: WechatShippingService,
+    private readonly pricingService: PricingService = new PricingService(prisma),
+    private readonly memberService: MemberService = new MemberService(prisma)
   ) {}
 
   /**
-   * Preview order totals and shipping fees before creating an order.
+   * Preview order totals, promotional/member pricing, coupon discount, and shipping fees.
    */
-  public async previewOrder(userId: number, addressId: number, items: OrderLineInput[]) {
+  public async previewOrder(
+    userId: number,
+    addressId: number,
+    items: OrderLineInput[],
+    userCouponId?: number
+  ) {
     if (items.length === 0) {
       throw new AppError(400, 'EMPTY_ITEMS', '请选择要购买的商品');
     }
@@ -73,10 +83,16 @@ export class OrderService {
       }
     });
     const skuMap = new Map(skus.map((s) => [s.id, s]));
+    const now = new Date();
+    const resolvedPrices = await this.pricingService.resolveSkuPrices(
+      skus.map((s) => ({ id: s.id, productId: s.productId, priceCents: s.priceCents })),
+      userId,
+      now
+    );
 
-    let itemsAmountCents = 0;
     const shippableLines = [];
     const resolvedLines = [];
+    const pricingLines = [];
 
     for (const line of items) {
       if (line.quantity <= 0) {
@@ -93,8 +109,12 @@ export class OrderService {
           `「${sku.product.title} - ${sku.specName}」库存不足，仅剩 ${sku.stock} 件`
         );
       }
-      const subtotalCents = sku.priceCents * line.quantity;
-      itemsAmountCents += subtotalCents;
+
+      const pricing = resolvedPrices.get(sku.id);
+      const originalUnitPriceCents = pricing ? pricing.originalUnitPriceCents : sku.priceCents;
+      const unitPriceCents = pricing ? pricing.finalUnitPriceCents : sku.priceCents;
+      const subtotalCents = unitPriceCents * line.quantity;
+
       shippableLines.push({
         productId: sku.product.id,
         productTitle: sku.product.title,
@@ -102,36 +122,80 @@ export class OrderService {
         subtotalCents,
         shippingRule: sku.product.shippingRule
       });
+      pricingLines.push({
+        skuId: sku.id,
+        productId: sku.product.id,
+        quantity: line.quantity,
+        originalUnitPriceCents,
+        unitPriceCents,
+        memberDiscountPerUnitCents: pricing?.memberDiscountPerUnitCents ?? 0,
+        activityDiscountPerUnitCents: pricing?.activityDiscountPerUnitCents ?? 0,
+        hadActivityDiscount: pricing?.hadActivityDiscount ?? false,
+        appliedPriceRule: pricing?.appliedPriceRule ?? ('ORIGINAL' as const)
+      });
       resolvedLines.push({
         productId: sku.product.id,
         skuId: sku.id,
         productTitle: sku.product.title,
         skuSpecName: sku.specName,
         skuImageUrl: sku.specImageUrl ?? sku.product.coverUrl,
-        unitPriceCents: sku.priceCents,
+        originalUnitPriceCents,
+        unitPriceCents,
+        appliedPriceRule: pricing?.appliedPriceRule ?? 'ORIGINAL',
+        priceLabel: pricing?.priceLabel ?? null,
         quantity: line.quantity,
         subtotalCents
       });
     }
 
-    const shippingResult = calculateShippingFee(shippableLines, address.province);
+    const shippingResult = calculateShippingFee(shippableLines, address.province, address.city);
+
+    const evaluated = await this.pricingService.evaluateUserCouponAndOrderTotals(
+      userId,
+      userCouponId,
+      pricingLines,
+      shippingResult.shippingFeeCents,
+      now
+    );
+
+    const finalLines = evaluated.usedOriginalPriceFallback
+      ? resolvedLines.map((l) => ({
+          ...l,
+          unitPriceCents: l.originalUnitPriceCents,
+          appliedPriceRule: 'ORIGINAL',
+          priceLabel: null,
+          subtotalCents: l.originalUnitPriceCents * l.quantity
+        }))
+      : resolvedLines;
+
     return {
       address,
-      items: resolvedLines,
-      itemsAmountCents,
+      items: finalLines,
+      originalItemsAmountCents: evaluated.originalItemsAmountCents,
+      itemsAmountCents: evaluated.itemsAmountCents,
+      memberDiscountCents: evaluated.memberDiscountCents,
+      activityDiscountCents: evaluated.activityDiscountCents,
+      couponDiscountCents: evaluated.couponDiscountCents,
+      appliedCoupon: evaluated.appliedCoupon,
       shippingFeeCents: shippingResult.shippingFeeCents,
       shippingBreakdown: shippingResult.breakdown,
-      totalAmountCents: itemsAmountCents + shippingResult.shippingFeeCents
+      totalAmountCents: evaluated.totalAmountCents
     };
   }
 
   /**
-   * Create an order inside a database transaction with atomic conditional stock decrement.
+   * Create an order inside a database transaction with atomic stock & coupon locking.
    */
   public async createOrder(input: CreateOrderInput) {
-    const preview = await this.previewOrder(input.userId, input.addressId, input.items);
+    const preview = await this.previewOrder(
+      input.userId,
+      input.addressId,
+      input.items,
+      input.userCouponId
+    );
     const orderNo = generateOrderNo('ORD');
-    const expireAt = new Date(Date.now() + this.config.orderExpireMinutes * 60_000);
+    const now = new Date();
+    const expireAt = new Date(now.getTime() + this.config.orderExpireMinutes * 60_000);
 
     // Aggregate quantities per skuId in case duplicate lines were supplied
     const qtyBySku = new Map<number, number>();
@@ -140,6 +204,27 @@ export class OrderService {
     }
 
     const created = await this.prisma.$transaction(async (tx) => {
+      if (preview.appliedCoupon) {
+        if (preview.appliedCoupon.couponKind === 'NEW_CUSTOMER') {
+          const isNew = await this.pricingService.isNewCustomer(input.userId, tx);
+          if (!isNew) {
+            throw new AppError(409, 'NEW_CUSTOMER_ONLY', '新客专享优惠券仅限首次下单使用');
+          }
+        }
+        const couponClaimed = await tx.userCoupon.updateMany({
+          where: {
+            id: preview.appliedCoupon.userCouponId,
+            userId: input.userId,
+            status: 'UNUSED',
+            validUntil: { gte: now }
+          },
+          data: { status: 'USED', usedAt: now }
+        });
+        if (couponClaimed.count !== 1) {
+          throw new AppError(409, 'COUPON_UNAVAILABLE', '所选优惠券已被使用或已失效，请重新选择');
+        }
+      }
+
       for (const [skuId, qty] of qtyBySku.entries()) {
         const decremented = await tx.productSku.updateMany({
           where: {
@@ -162,7 +247,12 @@ export class OrderService {
           orderNo,
           userId: input.userId,
           status: 'PENDING_PAYMENT',
+          originalItemsAmountCents: preview.originalItemsAmountCents,
           itemsAmountCents: preview.itemsAmountCents,
+          memberDiscountCents: preview.memberDiscountCents,
+          activityDiscountCents: preview.activityDiscountCents,
+          couponDiscountCents: preview.couponDiscountCents,
+          userCouponId: preview.appliedCoupon?.userCouponId ?? null,
           shippingFeeCents: preview.shippingFeeCents,
           totalAmountCents: preview.totalAmountCents,
           receiverName: preview.address.receiverName,
@@ -174,7 +264,18 @@ export class OrderService {
           buyerRemark: input.buyerRemark ?? null,
           expireAt,
           items: {
-            create: preview.items
+            create: preview.items.map((item) => ({
+              productId: item.productId,
+              skuId: item.skuId,
+              productTitle: item.productTitle,
+              skuSpecName: item.skuSpecName,
+              skuImageUrl: item.skuImageUrl,
+              originalUnitPriceCents: item.originalUnitPriceCents,
+              unitPriceCents: item.unitPriceCents,
+              appliedPriceRule: item.appliedPriceRule,
+              quantity: item.quantity,
+              subtotalCents: item.subtotalCents
+            }))
           },
           paymentRecords: {
             create: {
@@ -186,6 +287,13 @@ export class OrderService {
         },
         include: { items: true }
       });
+
+      if (preview.appliedCoupon) {
+        await tx.userCoupon.update({
+          where: { id: preview.appliedCoupon.userCouponId },
+          data: { orderId: order.id }
+        });
+      }
 
       if (input.fromCart) {
         await tx.cartItem.deleteMany({
@@ -549,6 +657,8 @@ export class OrderService {
         data: { status: 'CLOSED' }
       });
 
+      await releaseUserCouponInTx(tx, order.userCouponId);
+
       return tx.order.findUniqueOrThrow({ where: { id: order.id }, include: { items: true } });
     });
   }
@@ -739,7 +849,7 @@ export class OrderService {
   }
 
   /**
-   * Buyer confirms receipt of a SHIPPED order.
+   * Buyer confirms receipt of a SHIPPED order and triggers member eligibility/tier auto-evaluation.
    */
   public async confirmReceipt(orderId: number, userId: number) {
     const order = await this.prisma.order.findFirst({
@@ -752,13 +862,30 @@ export class OrderService {
       throw new AppError(400, 'INVALID_ORDER_STATUS', '仅已发货订单可确认收货');
     }
 
-    return this.prisma.order.update({
-      where: { id: order.id },
-      data: {
-        status: 'COMPLETED',
-        completedAt: new Date()
-      },
-      include: { items: true }
+    const now = new Date();
+    return this.prisma.$transaction(async (tx) => {
+      const completedOrder = await tx.order.update({
+        where: { id: order.id },
+        data: {
+          status: 'COMPLETED',
+          completedAt: now
+        },
+        include: { items: true }
+      });
+
+      const memberUpgrade = await this.memberService.evaluateAndUpgradeOnTradeSuccess(
+        userId,
+        completedOrder.id,
+        now,
+        tx,
+        'AUTO_TRADE',
+        null
+      );
+
+      return {
+        ...completedOrder,
+        memberUpgrade
+      };
     });
   }
 }
