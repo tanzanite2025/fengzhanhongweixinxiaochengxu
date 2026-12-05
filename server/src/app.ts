@@ -21,6 +21,8 @@ import { PricingService } from './modules/promotion/pricing.service.js';
 import { registerPromotionRoutes } from './modules/promotion/promotion.routes.js';
 import { registerShippingRoutes } from './modules/shipping/shipping.routes.js';
 import { registerStaffRoutes } from './modules/staff/staff.routes.js';
+import { registerStorefrontRoutes } from './modules/storefront/storefront.routes.js';
+import { StorefrontService } from './modules/storefront/storefront.service.js';
 import { WechatPayService } from './modules/wechat-pay/wechat-pay.service.js';
 import { WechatShippingService } from './modules/wechat-shipping/wechat-shipping.service.js';
 
@@ -141,6 +143,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   const authService = new AuthService(prisma, config);
   const memberService = new MemberService(prisma);
   const pricingService = new PricingService(prisma, memberService);
+  const storefrontService = new StorefrontService(prisma, pricingService);
   const wechatPay = new WechatPayService(config);
   const wechatShipping = new WechatShippingService(config);
   const orderService = new OrderService(
@@ -155,6 +158,7 @@ export async function buildApp(options: BuildAppOptions): Promise<{
   registerAuthRoutes(app, prisma, authService);
   registerShippingRoutes(app, prisma, authService);
   registerProductRoutes(app, prisma, authService, config, uploadDir, pricingService);
+  registerStorefrontRoutes(app, prisma, authService, storefrontService, config, uploadDir);
   registerMemberRoutes(app, prisma, authService, memberService);
   registerPromotionRoutes(app, prisma, authService, pricingService);
   registerCartRoutes(app, prisma, authService, pricingService);

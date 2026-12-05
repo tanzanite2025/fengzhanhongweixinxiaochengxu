@@ -128,6 +128,7 @@ model Product {
   galleryUrls     String                @default("[]") // JSON string[]
   descriptionHtml String                @default("")
   status          String                @default("ON_SALE") // ON_SALE | OFF_SALE
+  isFeatured      Boolean               @default(false) // 是否推荐至首页 Banner 橱窗
   sortOrder       Int                   @default(0)
   salesCount      Int                   @default(0)
   createdAt       DateTime              @default(now())
@@ -390,4 +391,38 @@ model AfterSaleOrder {
 
   @@index([orderId])
   @@index([userId])
+}
+
+model StorefrontConfig {
+  id                 Int      @id @default(1)
+  bannerEnabled      Boolean  @default(true)
+  bannerAutoplay     Boolean  @default(true)
+  bannerIntervalMs   Int      @default(4500)
+  showcaseEnabled    Boolean  @default(true)
+  showcaseTitle      String   @default("热销好物橱窗")
+  showcaseSubtitle   String   @default("左右滑 / 点箭头")
+  showcaseSource     String   @default("AUTO_FEATURED") // AUTO_FEATURED | MANUAL
+  showcaseProductIds String   @default("[]") // JSON number[]
+  showcaseColumns    Int      @default(4) // 3 | 4
+  showcaseLimit      Int      @default(12)
+  feedEnabled        Boolean  @default(true)
+  feedTitle          String   @default("全部精选好物")
+  showSalesCount     Boolean  @default(true)
+  updatedAt          DateTime @updatedAt
+}
+
+model HomeBanner {
+  id            Int      @id @default(autoincrement())
+  title         String
+  subtitle      String?
+  badgeText     String?
+  imageUrl      String
+  linkType      String   @default("PRODUCT") // PRODUCT | COUPONS | NONE
+  linkProductId Int?
+  sortOrder     Int      @default(100)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@index([isActive, sortOrder])
 }

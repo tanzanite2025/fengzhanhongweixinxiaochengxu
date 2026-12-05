@@ -7,6 +7,7 @@ const PERMISSION_LABELS: Record<string, string> = {
   'dashboard:view': '运营看板',
   'products:manage': '商品管理',
   'categories:manage': '分类管理',
+  'storefront:manage': '首页装修',
   'shipping:manage': '运费模板',
   'promotions:manage': '活动中心',
   'members:manage': '会员管理',

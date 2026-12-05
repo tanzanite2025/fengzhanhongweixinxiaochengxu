@@ -36,7 +36,7 @@ const discountActivityBody = z
     title: z.string().trim().min(1).max(64),
     startAt: z.string().datetime(),
     endAt: z.string().datetime(),
-    stackWithMemberPrice: z.boolean().default(false),
+    stackWithMemberPrice: z.boolean().default(true),
     isActive: z.boolean().default(true),
     items: z.array(discountItemSchema).min(1, '请至少配置一个活动商品')
   })
@@ -659,22 +659,6 @@ export function registerPromotionRoutes(
     async (request) => {
       const body = z
         .object({
-          itemVsMemberMode: z.enum([
-            'LOWEST_ONLY',
-            'ACTIVITY_FIRST',
-            'MEMBER_FIRST',
-            'STACK_ACTIVITY_FIRST',
-            'STACK_MEMBER_FIRST'
-          ]),
-          couponStackPolicy: z.enum([
-            'ALLOW_WITH_DISCOUNTS',
-            'EXCLUDE_ACTIVITY_ITEMS',
-            'EXCLUSIVE_BEST'
-          ]),
-          discountOrderMode: z.enum(['PERCENT_THEN_AMOUNT', 'AMOUNT_THEN_PERCENT']),
-          couponPriorityOrder: z
-            .array(z.enum(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF']))
-            .length(3),
           minPayRatioBps: z.number().int().min(0).max(9900)
         })
         .parse(request.body);
@@ -682,18 +666,18 @@ export function registerPromotionRoutes(
       await prisma.pricingRuleConfig.upsert({
         where: { id: 1 },
         update: {
-          itemVsMemberMode: body.itemVsMemberMode,
-          couponStackPolicy: body.couponStackPolicy,
-          discountOrderMode: body.discountOrderMode,
-          couponPriorityOrder: JSON.stringify(body.couponPriorityOrder),
+          itemVsMemberMode: 'STACK_MEMBER_FIRST',
+          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+          discountOrderMode: 'PERCENT_THEN_AMOUNT',
+          couponPriorityOrder: JSON.stringify(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF']),
           minPayRatioBps: body.minPayRatioBps
         },
         create: {
           id: 1,
-          itemVsMemberMode: body.itemVsMemberMode,
-          couponStackPolicy: body.couponStackPolicy,
-          discountOrderMode: body.discountOrderMode,
-          couponPriorityOrder: JSON.stringify(body.couponPriorityOrder),
+          itemVsMemberMode: 'STACK_MEMBER_FIRST',
+          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+          discountOrderMode: 'PERCENT_THEN_AMOUNT',
+          couponPriorityOrder: JSON.stringify(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF']),
           minPayRatioBps: body.minPayRatioBps
         }
       });
@@ -720,23 +704,6 @@ export function registerPromotionRoutes(
           couponAmountOffCents: z.number().int().min(0).default(0),
           rulesOverride: z
             .object({
-              itemVsMemberMode: z.enum([
-                'LOWEST_ONLY',
-                'ACTIVITY_FIRST',
-                'MEMBER_FIRST',
-                'STACK_ACTIVITY_FIRST',
-                'STACK_MEMBER_FIRST'
-              ]),
-              couponStackPolicy: z.enum([
-                'ALLOW_WITH_DISCOUNTS',
-                'EXCLUDE_ACTIVITY_ITEMS',
-                'EXCLUSIVE_BEST'
-              ]),
-              discountOrderMode: z.enum(['PERCENT_THEN_AMOUNT', 'AMOUNT_THEN_PERCENT']),
-              couponPriorityOrder: z
-                .array(z.enum(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF']))
-                .length(3)
-                .optional(),
               minPayRatioBps: z.number().int().min(0).max(9900)
             })
             .optional()

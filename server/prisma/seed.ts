@@ -84,10 +84,15 @@ async function seed(): Promise<void> {
 
   await prisma.pricingRuleConfig.upsert({
     where: { id: 1 },
-    update: {},
+    update: {
+      itemVsMemberMode: 'STACK_MEMBER_FIRST',
+      couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+      discountOrderMode: 'PERCENT_THEN_AMOUNT',
+      couponPriorityOrder: JSON.stringify(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'])
+    },
     create: {
       id: 1,
-      itemVsMemberMode: 'LOWEST_ONLY',
+      itemVsMemberMode: 'STACK_MEMBER_FIRST',
       couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
       discountOrderMode: 'PERCENT_THEN_AMOUNT',
       couponPriorityOrder: JSON.stringify(['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF']),
@@ -125,6 +130,7 @@ async function seed(): Promise<void> {
         ]),
         descriptionHtml: '<p>精选高海拔生态茶园鲜叶，传统炭焙工艺，香气清雅持久。</p>',
         status: 'ON_SALE',
+        isFeatured: true,
         sortOrder: 100,
         skus: {
           create: [
@@ -167,6 +173,7 @@ async function seed(): Promise<void> {
         ]),
         descriptionHtml: '<p>天然矿物釉面，温润贴手，容量 75ml，防烫耐看。</p>',
         status: 'ON_SALE',
+        isFeatured: true,
         sortOrder: 90,
         skus: {
           create: [
@@ -191,6 +198,27 @@ async function seed(): Promise<void> {
       }
     });
   }
+
+  await prisma.storefrontConfig.upsert({
+    where: { id: 1 },
+    update: {},
+    create: {
+      id: 1,
+      bannerEnabled: true,
+      bannerAutoplay: true,
+      bannerIntervalMs: 4500,
+      showcaseEnabled: true,
+      showcaseTitle: '热销好物橱窗',
+      showcaseSubtitle: '左右滑 / 点箭头',
+      showcaseSource: 'AUTO_FEATURED',
+      showcaseProductIds: '[]',
+      showcaseColumns: 4,
+      showcaseLimit: 12,
+      feedEnabled: true,
+      feedTitle: '全部精选好物',
+      showSalesCount: true
+    }
+  });
 
   console.log('Seed completed. Default admin username=admin password=' + adminPassword);
 }

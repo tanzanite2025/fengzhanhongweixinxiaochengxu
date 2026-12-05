@@ -98,6 +98,7 @@ export function ProductsPage({ canManageCategories }: { canManageCategories: boo
       galleryUrls: [defaultCover],
       descriptionHtml: '<p>商品详情介绍</p>',
       status: 'ON_SALE',
+      isFeatured: false,
       sortOrder: 100,
       skus: [
         {
@@ -144,6 +145,7 @@ export function ProductsPage({ canManageCategories }: { canManageCategories: boo
       galleryUrls: p.galleryUrls.length > 0 ? p.galleryUrls : [p.coverUrl],
       descriptionHtml: p.descriptionHtml,
       status: p.status,
+      isFeatured: Boolean(p.isFeatured),
       sortOrder: p.sortOrder,
       skus: p.skus.map((s) => ({
         ...s,
@@ -151,6 +153,19 @@ export function ProductsPage({ canManageCategories }: { canManageCategories: boo
         costYuan: s.costPriceCents !== null && s.costPriceCents !== undefined ? formatYuan(s.costPriceCents) : ''
       }))
     });
+  };
+
+  const handleToggleFeatured = async (p: Product) => {
+    setError('');
+    try {
+      await adminFetch(`/api/admin/products/${p.id}/featured`, {
+        method: 'PUT',
+        body: JSON.stringify({ isFeatured: !p.isFeatured })
+      });
+      await loadAll();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '切换首页推荐状态失败');
+    }
   };
 
   return (
@@ -234,6 +249,11 @@ export function ProductsPage({ canManageCategories }: { canManageCategories: boo
                     <span className={`admin-badge ${statusMeta.className}`}>
                       {statusMeta.label}
                     </span>
+                    {p.isFeatured && (
+                      <span className="admin-badge bg-amber-500/10 text-amber-700">
+                        首页Banner推荐
+                      </span>
+                    )}
                   </div>
                   <div className="text-sm text-slate-500 mt-1">
                     分类：{p.category?.name ?? '-'} · 运费：{p.shippingRule?.name ?? '-'} · 销量：
@@ -396,9 +416,18 @@ export function ProductsPage({ canManageCategories }: { canManageCategories: boo
                   </div>
                 </div>
               </div>
-              <button onClick={() => openEditModal(p)} className="admin-btn-secondary">
-                编辑商品
-              </button>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleToggleFeatured(p)}
+                  className={p.isFeatured ? 'admin-btn-primary h-10 px-4' : 'admin-btn-secondary'}
+                >
+                  {p.isFeatured ? '取消首页推荐' : '设为首页Banner'}
+                </button>
+                <button onClick={() => openEditModal(p)} className="admin-btn-secondary">
+                  编辑商品
+                </button>
+              </div>
             </div>
           );
         })}

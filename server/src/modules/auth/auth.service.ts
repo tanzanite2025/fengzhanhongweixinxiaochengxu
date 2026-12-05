@@ -14,6 +14,7 @@ export const ALL_ADMIN_PERMISSIONS = [
   'shipping:manage',
   'promotions:manage',
   'members:manage',
+  'storefront:manage',
   'orders:manage',
   'after_sales:manage',
   'admin_users:manage'

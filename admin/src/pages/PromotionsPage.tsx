@@ -12,12 +12,6 @@ import type {
 
 type SubTab = 'rules' | 'coupons' | 'activities';
 
-const COUPON_PRIORITY_LABEL: Record<string, string> = {
-  NEW_CUSTOMER: '新客专享券',
-  PERCENT_OFF: '折扣比例券',
-  AMOUNT_OFF: '满减立减券'
-};
-
 function defaultLocalDatetime(offsetDays: number): string {
   const d = new Date(Date.now() + offsetDays * 86_400_000);
   const pad = (n: number) => String(n).padStart(2, '0');
@@ -66,7 +60,7 @@ export function PromotionsPage() {
 
   // Global pricing rules & simulator
   const [pricingRules, setPricingRules] = useState<PricingRuleSettings>({
-    itemVsMemberMode: 'LOWEST_ONLY',
+    itemVsMemberMode: 'STACK_MEMBER_FIRST',
     couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
     discountOrderMode: 'PERCENT_THEN_AMOUNT',
     couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
@@ -118,7 +112,6 @@ export function PromotionsPage() {
   const [actTitle, setActTitle] = useState('');
   const [actStartAt, setActStartAt] = useState(() => defaultLocalDatetime(0));
   const [actEndAt, setActEndAt] = useState(() => defaultLocalDatetime(7));
-  const [stackWithMemberPrice, setStackWithMemberPrice] = useState(false);
   const [actProductId, setActProductId] = useState<number>(0);
   const [actSkuId, setActSkuId] = useState<string>('');
   const [actDiscountType, setActDiscountType] = useState<'PERCENT_OFF' | 'FIXED_PRICE'>('PERCENT_OFF');
@@ -162,15 +155,6 @@ export function PromotionsPage() {
     loadAll();
   }, []);
 
-  const handleMoveCouponPriority = (index: number, delta: -1 | 1) => {
-    const nextIdx = index + delta;
-    if (nextIdx < 0 || nextIdx >= pricingRules.couponPriorityOrder.length) return;
-    const copy = [...pricingRules.couponPriorityOrder];
-    const [moved] = copy.splice(index, 1);
-    copy.splice(nextIdx, 0, moved);
-    setPricingRules({ ...pricingRules, couponPriorityOrder: copy });
-  };
-
   const handleSavePricingRules = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
@@ -178,12 +162,12 @@ export function PromotionsPage() {
     try {
       const updated = await adminFetch<PricingRuleSettings>('/api/admin/promotions/pricing-rules', {
         method: 'PUT',
-        body: JSON.stringify(pricingRules)
+        body: JSON.stringify({ minPayRatioBps: pricingRules.minPayRatioBps })
       });
       setPricingRules(updated);
-      setSuccessMsg('全局核价规则与优先级已保存，管理后台商品到手价与小程序下单实时生效');
+      setSuccessMsg('全店防亏底线保护已保存，全店统一按自动三级核价公式生效');
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存核价规则失败');
+      setError(err instanceof Error ? err.message : '保存核价风控设置失败');
     }
   };
 
@@ -197,10 +181,6 @@ export function PromotionsPage() {
     setError('');
     try {
       const rulesOverride = {
-        itemVsMemberMode: pricingRules.itemVsMemberMode,
-        couponStackPolicy: pricingRules.couponStackPolicy,
-        discountOrderMode: pricingRules.discountOrderMode,
-        couponPriorityOrder: pricingRules.couponPriorityOrder,
         minPayRatioBps: pricingRules.minPayRatioBps
       };
 
@@ -423,7 +403,6 @@ export function PromotionsPage() {
     setActTitle('');
     setActStartAt(defaultLocalDatetime(0));
     setActEndAt(defaultLocalDatetime(7));
-    setStackWithMemberPrice(false);
     setActSkuId('');
     setActDiscountType('PERCENT_OFF');
     setActDiscountFold('8.5');
@@ -437,7 +416,6 @@ export function PromotionsPage() {
     setActTitle(a.title);
     setActStartAt(isoToLocalDatetime(a.startAt, 0));
     setActEndAt(isoToLocalDatetime(a.endAt, 7));
-    setStackWithMemberPrice(a.stackWithMemberPrice);
     const firstItem = a.items[0];
     if (firstItem) {
       setActProductId(firstItem.productId);
@@ -471,7 +449,7 @@ export function PromotionsPage() {
         title: actTitle.trim(),
         startAt: toIsoStrict(actStartAt, '活动开始时间'),
         endAt: toIsoStrict(actEndAt, '活动截止时间'),
-        stackWithMemberPrice,
+        stackWithMemberPrice: true,
         isActive: existingAct ? existingAct.isActive : true,
         items: [
           {
@@ -542,7 +520,7 @@ export function PromotionsPage() {
         <div className="flex flex-wrap gap-2">
           {(
             [
-              { key: 'rules', label: '核价优先级与算式规则' },
+              { key: 'rules', label: '自动核价公式与底线' },
               { key: 'coupons', label: '优惠券 / 新客券' },
               { key: 'activities', label: '单品折扣活动' }
             ] as const
@@ -579,77 +557,38 @@ export function PromotionsPage() {
       {subTab === 'rules' && (
         <div className="space-y-6">
           <form onSubmit={handleSavePricingRules} className="admin-card space-y-5">
-            <h2 className="admin-h2">全店优惠优先级与计算顺序定义</h2>
+            <div>
+              <h2 className="admin-h2">全店统一自动核价公式（无需手动组合策略，系统自动级联计算）</h2>
+              <p className="text-xs text-slate-500 mt-1">
+                所有商品详情、购物车、下单结算及价格矩阵均严格按以下三步顺序自动生效
+              </p>
+            </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div>
-                <div className="admin-label">
-                  1. 商品层优先级（单品折扣 vs 会员价）
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 space-y-1">
+                <div className="text-xs font-bold text-slate-900">1. 身份基价（会员第一基准）</div>
+                <div className="text-xs text-slate-600 leading-relaxed">
+                  非会员按商品原价（如 ¥500）；有效会员自动先按专属会员价或等级折扣定出会员基价（如 ¥450）。
                 </div>
-                <select
-                  value={pricingRules.itemVsMemberMode}
-                  onChange={(e) =>
-                    setPricingRules({
-                      ...pricingRules,
-                      itemVsMemberMode: e.target.value as PricingRuleSettings['itemVsMemberMode']
-                    })
-                  }
-                  className="admin-input w-full h-12"
-                >
-                  <option value="LOWEST_ONLY">互斥自动取最优惠价（推荐，不叠算除非活动单独勾选）</option>
-                  <option value="ACTIVITY_FIRST">单品折扣第一优先（有单品活动时忽略会员价）</option>
-                  <option value="MEMBER_FIRST">会员价第一优先（有效会员优先走会员价）</option>
-                  <option value="STACK_ACTIVITY_FIRST">折上叠加：先算单品折扣，再乘会员折扣</option>
-                  <option value="STACK_MEMBER_FIRST">折上叠加：先算会员价，再乘单品折扣</option>
-                </select>
               </div>
-
-              <div>
-                <div className="admin-label">
-                  2. 跨层叠加控制（活动/会员价 vs 优惠券）
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 space-y-1">
+                <div className="text-xs font-bold text-slate-900">2. 单品活动（自动叠算在基价上）</div>
+                <div className="text-xs text-slate-600 leading-relaxed">
+                  命中单品优惠（如优惠 5% / 9.5折）时，自动按基价继续乘算：会员 450×(1-5%)=¥427.50，非会员 500×(1-5%)=¥475.00。
                 </div>
-                <select
-                  value={pricingRules.couponStackPolicy}
-                  onChange={(e) =>
-                    setPricingRules({
-                      ...pricingRules,
-                      couponStackPolicy: e.target.value as PricingRuleSettings['couponStackPolicy']
-                    })
-                  }
-                  className="admin-input w-full h-12"
-                >
-                  <option value="ALLOW_WITH_DISCOUNTS">允许在单品折扣/会员价基础上再用 1 张券</option>
-                  <option value="EXCLUDE_ACTIVITY_ITEMS">已享单品折扣的商品禁止再用优惠券（防亏本）</option>
-                  <option value="EXCLUSIVE_BEST">促销价与优惠券二选一互斥（自动取最优惠）</option>
-                </select>
               </div>
-
-              <div>
-                <div className="admin-label">
-                  3. 百分比折扣 vs 立减/新客券金额顺序（核心算式）
+              <div className="rounded-2xl border border-dashed border-slate-200 bg-slate-50/70 p-4 space-y-1">
+                <div className="text-xs font-bold text-slate-900">3. 优惠券与最低防亏底线</div>
+                <div className="text-xs text-slate-600 leading-relaxed">
+                  折后总价上可再抵扣 1 张可用优惠券（先折后减），最终受下方全店最低实付比例保护。
                 </div>
-                <select
-                  value={pricingRules.discountOrderMode}
-                  onChange={(e) =>
-                    setPricingRules({
-                      ...pricingRules,
-                      discountOrderMode: e.target.value as PricingRuleSettings['discountOrderMode']
-                    })
-                  }
-                  className="admin-input w-full h-12"
-                >
-                  <option value="PERCENT_THEN_AMOUNT">
-                    先算折扣百分比，再减新客/立减券金额（例：¥100×0.8-20 = ¥60）
-                  </option>
-                  <option value="AMOUNT_THEN_PERCENT">
-                    先减新客/立减券金额，再算折扣百分比（例：(¥100-20)×0.8 = ¥64）
-                  </option>
-                </select>
               </div>
+            </div>
 
-              <div>
+            <div className="flex flex-wrap items-end justify-between gap-4 pt-1">
+              <div className="w-full md:w-96">
                 <div className="admin-label">
-                  4. 全店商品最低折后底线保护（%原价，0=仅保底¥0.01）
+                  全店最低折后底线保护（%原价，0=仅保底 ¥0.01，推荐 50~70 防叠算亏本）
                 </div>
                 <input
                   type="number"
@@ -660,52 +599,12 @@ export function PromotionsPage() {
                     const pct = Math.max(0, Math.min(99, Number(e.target.value) || 0));
                     setPricingRules({ ...pricingRules, minPayRatioBps: pct * 100 });
                   }}
-                  placeholder="例如 50 表示最终成交商品价最低不低于原价 50%"
+                  placeholder="例如 50 表示最终实付不低于原价 50%"
                   className="admin-input w-full h-12 tabular-nums"
                 />
               </div>
-            </div>
-
-            <div>
-              <div className="admin-label">
-                5. 优惠券推荐与计算权重顺序（首位即为第一优先券，单笔限用 1 张）
-              </div>
-              <div className="flex flex-wrap gap-3">
-                {pricingRules.couponPriorityOrder.map((kind, idx) => (
-                  <div
-                    key={kind}
-                    className="rounded-2xl bg-slate-100 px-4 py-2 text-sm font-medium text-slate-800 flex items-center gap-2.5"
-                  >
-                    <span className="rounded-full bg-slate-900 text-white w-6 h-6 inline-flex items-center justify-center text-xs font-bold tabular-nums">
-                      {idx + 1}
-                    </span>
-                    <span>{COUPON_PRIORITY_LABEL[kind] ?? kind}</span>
-                    {idx > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleMoveCouponPriority(idx, -1)}
-                        className="text-slate-600 hover:text-slate-900 font-bold cursor-pointer"
-                      >
-                        ↑
-                      </button>
-                    )}
-                    {idx < pricingRules.couponPriorityOrder.length - 1 && (
-                      <button
-                        type="button"
-                        onClick={() => handleMoveCouponPriority(idx, 1)}
-                        className="text-slate-600 hover:text-slate-900 font-bold cursor-pointer"
-                      >
-                        ↓
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="flex justify-end">
-              <button type="submit" className="admin-btn-primary">
-                保存全局核价规则
+              <button type="submit" className="admin-btn-primary h-12">
+                保存防亏底线设置
               </button>
             </div>
           </form>
@@ -1608,14 +1507,11 @@ export function PromotionsPage() {
             </div>
 
             <div className="flex flex-wrap justify-between items-center gap-3">
-              <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={stackWithMemberPrice}
-                  onChange={(e) => setStackWithMemberPrice(e.target.checked)}
-                />
-                允许与会员价折上折叠加（不勾选则自动取更优惠价）
-              </label>
+              <div className="text-xs text-slate-500">
+                {actDiscountType === 'PERCENT_OFF'
+                  ? `自动叠算：当前相当于优惠 ${(100 - (Number(actDiscountFold) || 10) * 10).toFixed(0)}%，会员将在会员价上再乘 ${((Number(actDiscountFold) || 10) * 10).toFixed(0)}%`
+                  : '自动叠算：固定特价按让利比例同步折算至会员基价（全店自动生效）'}
+              </div>
               <button type="submit" className="admin-btn-primary">
                 {editingActivityId !== null ? '保存修改' : '发布单品活动'}
               </button>
@@ -1647,11 +1543,6 @@ export function PromotionsPage() {
                       >
                         {a.isActive ? '进行中' : '已暂停'}
                       </span>
-                      {a.stackWithMemberPrice && (
-                        <span className="admin-badge bg-amber-500/10 text-amber-700">
-                          可叠加会员价
-                        </span>
-                      )}
                       {isSelected && (
                         <span className="admin-badge bg-slate-900 text-white">正在编辑</span>
                       )}

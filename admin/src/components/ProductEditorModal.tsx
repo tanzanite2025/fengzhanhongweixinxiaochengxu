@@ -12,6 +12,7 @@ export interface ProductFormState {
   galleryUrls: string[];
   descriptionHtml: string;
   status: 'ON_SALE' | 'OFF_SALE';
+  isFeatured: boolean;
   sortOrder: number;
   skus: Array<ProductSku & { priceYuan: string; costYuan: string }>;
 }
@@ -130,6 +131,7 @@ export function ProductEditorModal({
         galleryUrls: gallery,
         descriptionHtml: form.descriptionHtml,
         status: form.status,
+        isFeatured: form.isFeatured,
         sortOrder: form.sortOrder,
         skus: parsedSkus
       };
@@ -238,6 +240,14 @@ export function ProductEditorModal({
             <option value="ON_SALE">上架销售</option>
             <option value="OFF_SALE">下架仓库</option>
           </select>
+          <label className="inline-flex items-center gap-2 text-sm font-medium text-slate-700 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={form.isFeatured}
+              onChange={(e) => setForm({ ...form, isFeatured: e.target.checked })}
+            />
+            推荐至小程序首页 Banner 橱窗
+          </label>
         </div>
 
         <div className="space-y-2">

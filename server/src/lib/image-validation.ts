@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs/promises';
 import path from 'node:path';
 import { AppError } from './errors.js';
 
@@ -45,4 +47,20 @@ export function validateUploadedImage(filename: string, buffer: Buffer): string 
     throw new AppError(400, 'INVALID_IMAGE_CONTENT', '文件内容与图片格式不匹配，请上传真实图片');
   }
   return ext;
+}
+
+/**
+ * Validate and persist an uploaded image buffer into uploadDir, returning its public URL.
+ */
+export async function saveValidatedUploadedImage(
+  filename: string,
+  buffer: Buffer,
+  uploadDir: string,
+  baseUrl: string
+): Promise<{ url: string }> {
+  const ext = validateUploadedImage(filename, buffer);
+  const fileName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`;
+  await fs.mkdir(uploadDir, { recursive: true });
+  await fs.writeFile(path.join(uploadDir, fileName), buffer);
+  return { url: `${baseUrl}/uploads/${fileName}` };
 }

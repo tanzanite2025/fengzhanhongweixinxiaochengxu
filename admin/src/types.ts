@@ -78,6 +78,7 @@ export interface Product {
   galleryUrls: string[];
   descriptionHtml: string;
   status: 'ON_SALE' | 'OFF_SALE';
+  isFeatured: boolean;
   sortOrder: number;
   salesCount: number;
   category?: { id: number; name: string };
@@ -362,4 +363,40 @@ export interface PricingSimulationResult {
   isLoss: boolean;
   selectedCouponTitle: string | null;
   couponEvaluations: SimulationCouponEvaluation[];
+}
+
+export interface StorefrontConfig {
+  bannerEnabled: boolean;
+  bannerAutoplay: boolean;
+  bannerIntervalMs: number;
+  showcaseEnabled: boolean;
+  showcaseTitle: string;
+  showcaseSubtitle: string;
+  showcaseSource: 'AUTO_FEATURED' | 'MANUAL';
+  showcaseProductIds: number[];
+  showcaseColumns: 3 | 4;
+  showcaseLimit: number;
+  feedEnabled: boolean;
+  feedTitle: string;
+  showSalesCount: boolean;
+}
+
+export interface HomeBannerRecord {
+  id: number;
+  title: string;
+  subtitle: string | null;
+  badgeText: string | null;
+  imageUrl: string;
+  linkType: 'PRODUCT' | 'COUPONS' | 'NONE';
+  linkProductId: number | null;
+  sortOrder: number;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export interface StorefrontProductOption extends PromotionProductOption {
+  subtitle: string | null;
+  isFeatured: boolean;
+  salesCount: number;
+  sortOrder: number;
 }

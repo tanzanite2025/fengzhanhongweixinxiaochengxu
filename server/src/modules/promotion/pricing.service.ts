@@ -38,7 +38,7 @@ export interface PricingRuleSettings {
 }
 
 export const DEFAULT_PRICING_RULE_SETTINGS: PricingRuleSettings = {
-  itemVsMemberMode: 'LOWEST_ONLY',
+  itemVsMemberMode: 'STACK_MEMBER_FIRST',
   couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
   discountOrderMode: 'PERCENT_THEN_AMOUNT',
   couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
@@ -182,28 +182,18 @@ export class PricingService {
   ) {}
 
   /**
-   * Load global PricingRuleConfig (singleton id=1), falling back to safe defaults before seed.
+   * Load unified store pricing rules (fixed automatic member-first cascade + configurable minPayRatioBps).
    */
   public async getPricingRuleSettings(
     db: PrismaClient | PrismaTx = this.prisma
   ): Promise<PricingRuleSettings> {
     const row = await db.pricingRuleConfig.findUnique({ where: { id: 1 } });
-    if (!row) {
-      return {
-        ...DEFAULT_PRICING_RULE_SETTINGS,
-        couponPriorityOrder: [...DEFAULT_PRICING_RULE_SETTINGS.couponPriorityOrder]
-      };
-    }
-
     return {
-      itemVsMemberMode: row.itemVsMemberMode as ItemVsMemberMode,
-      couponStackPolicy: row.couponStackPolicy as CouponStackPolicy,
-      discountOrderMode: row.discountOrderMode as DiscountOrderMode,
-      couponPriorityOrder: parseStringArrayJson(
-        row.couponPriorityOrder,
-        'PricingRuleConfig.couponPriorityOrder'
-      ),
-      minPayRatioBps: row.minPayRatioBps
+      itemVsMemberMode: 'STACK_MEMBER_FIRST',
+      couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
+      discountOrderMode: 'PERCENT_THEN_AMOUNT',
+      couponPriorityOrder: [...DEFAULT_PRICING_RULE_SETTINGS.couponPriorityOrder],
+      minPayRatioBps: row?.minPayRatioBps ?? 0
     };
   }
 
@@ -887,14 +877,10 @@ export class PricingService {
     db: PrismaClient | PrismaTx = this.prisma
   ): Promise<PricingSimulationOutput> {
     const saved = await this.getPricingRuleSettings(db);
-    const rules: PricingRuleSettings = input.rulesOverride
-      ? {
-          ...saved,
-          ...input.rulesOverride,
-          couponPriorityOrder:
-            input.rulesOverride.couponPriorityOrder ?? saved.couponPriorityOrder
-        }
-      : saved;
+    const rules: PricingRuleSettings = {
+      ...saved,
+      minPayRatioBps: input.rulesOverride?.minPayRatioBps ?? saved.minPayRatioBps
+    };
 
     const quantity = Math.max(1, input.quantity ?? 1);
 
@@ -1096,33 +1082,11 @@ export class PricingService {
     let hadActivityDiscount = false;
 
     if (hasAct && hasMem) {
-      if (rules.itemVsMemberMode === 'STACK_ACTIVITY_FIRST') {
-        const stacked = Math.max(1, Math.round((actPrice * memBps) / 10000));
-        lineUnitPrice = stacked;
-        activityPerUnit = orig - actPrice;
-        memberPerUnit = Math.max(0, actPrice - stacked);
-        hadActivityDiscount = true;
-      } else if (rules.itemVsMemberMode === 'STACK_MEMBER_FIRST') {
-        const stacked = Math.max(1, Math.round((memPrice * actBps) / 10000));
-        lineUnitPrice = stacked;
-        memberPerUnit = orig - memPrice;
-        activityPerUnit = Math.max(0, memPrice - stacked);
-        hadActivityDiscount = true;
-      } else if (rules.itemVsMemberMode === 'ACTIVITY_FIRST') {
-        lineUnitPrice = actPrice;
-        activityPerUnit = orig - actPrice;
-        hadActivityDiscount = true;
-      } else if (rules.itemVsMemberMode === 'MEMBER_FIRST') {
-        lineUnitPrice = memPrice;
-        memberPerUnit = orig - memPrice;
-      } else if (memPrice <= actPrice) {
-        lineUnitPrice = memPrice;
-        memberPerUnit = orig - memPrice;
-      } else {
-        lineUnitPrice = actPrice;
-        activityPerUnit = orig - actPrice;
-        hadActivityDiscount = true;
-      }
+      const stacked = Math.max(1, Math.round((memPrice * actBps) / 10000));
+      lineUnitPrice = Math.min(memPrice, actPrice, stacked);
+      memberPerUnit = orig - memPrice;
+      activityPerUnit = Math.max(0, memPrice - lineUnitPrice);
+      hadActivityDiscount = true;
     } else if (hasAct) {
       lineUnitPrice = actPrice;
       activityPerUnit = orig - actPrice;
@@ -1254,54 +1218,18 @@ function reconcileSkuPricing(input: {
   let hadActivityDiscount = false;
 
   if (bestActivity && hasMemberBenefit) {
-    const shouldStackActivityFirst =
-      itemVsMemberMode === 'STACK_ACTIVITY_FIRST' ||
-      (itemVsMemberMode === 'LOWEST_ONLY' && bestActivity.stackWithMemberPrice);
-    const shouldStackMemberFirst = itemVsMemberMode === 'STACK_MEMBER_FIRST';
-
-    if (shouldStackActivityFirst) {
-      const memberRatio = memberCandidatePrice / originalCents;
-      const stacked = Math.max(1, Math.round(bestActivity.priceCents * memberRatio));
-      finalPrice = Math.min(memberCandidatePrice, bestActivity.priceCents, stacked);
-      activitySavings = originalCents - bestActivity.priceCents;
-      memberSavings = Math.max(0, bestActivity.priceCents - finalPrice);
-      appliedPriceRule = 'STACKED';
-      priceLabel = `${bestActivity.title}+${memberLevel!.name}`;
-      hadActivityDiscount = true;
-    } else if (shouldStackMemberFirst) {
-      const stacked =
-        bestActivity.discountType === 'PERCENT_OFF' && bestActivity.discountBps
-          ? Math.max(1, Math.round((memberCandidatePrice * bestActivity.discountBps) / 10000))
-          : Math.max(1, Math.round(memberCandidatePrice * (bestActivity.priceCents / originalCents)));
-      finalPrice = Math.min(memberCandidatePrice, bestActivity.priceCents, stacked);
-      memberSavings = originalCents - memberCandidatePrice;
-      activitySavings = Math.max(0, memberCandidatePrice - finalPrice);
-      appliedPriceRule = 'STACKED';
-      priceLabel = `${memberLevel!.name}+${bestActivity.title}`;
-      hadActivityDiscount = true;
-    } else if (itemVsMemberMode === 'ACTIVITY_FIRST') {
-      finalPrice = bestActivity.priceCents;
-      activitySavings = originalCents - finalPrice;
-      appliedPriceRule = 'ACTIVITY_DISCOUNT';
-      priceLabel = bestActivity.title;
-      hadActivityDiscount = true;
-    } else if (itemVsMemberMode === 'MEMBER_FIRST') {
-      finalPrice = memberCandidatePrice;
-      memberSavings = originalCents - finalPrice;
-      appliedPriceRule = 'MEMBER_PRICE';
-      priceLabel = `${memberLevel!.name}专享价`;
-    } else if (memberCandidatePrice <= bestActivity.priceCents) {
-      finalPrice = memberCandidatePrice;
-      memberSavings = originalCents - finalPrice;
-      appliedPriceRule = 'MEMBER_PRICE';
-      priceLabel = `${memberLevel!.name}专享价`;
-    } else {
-      finalPrice = bestActivity.priceCents;
-      activitySavings = originalCents - finalPrice;
-      appliedPriceRule = 'ACTIVITY_DISCOUNT';
-      priceLabel = bestActivity.title;
-      hadActivityDiscount = true;
-    }
+    // Unified automatic store cascade:
+    // 1) Member base price first; 2) Apply item discount rate proportionally onto member base price.
+    const stacked =
+      bestActivity.discountType === 'PERCENT_OFF' && bestActivity.discountBps
+        ? Math.max(1, Math.round((memberCandidatePrice * bestActivity.discountBps) / 10000))
+        : Math.max(1, Math.round(memberCandidatePrice * (bestActivity.priceCents / originalCents)));
+    finalPrice = Math.min(memberCandidatePrice, bestActivity.priceCents, stacked);
+    memberSavings = originalCents - memberCandidatePrice;
+    activitySavings = Math.max(0, memberCandidatePrice - finalPrice);
+    appliedPriceRule = 'STACKED';
+    priceLabel = `${memberLevel!.name}+${bestActivity.title}`;
+    hadActivityDiscount = true;
   } else if (bestActivity) {
     finalPrice = bestActivity.priceCents;
     activitySavings = originalCents - finalPrice;

@@ -8,35 +8,128 @@
       bindinput="onKeywordInput"
       bindconfirm="onSearch"
     />
+    <view wx:if="{{activeKeyword}}" class="clear-btn" bindtap="onClearSearch">清空</view>
     <view class="search-btn" bindtap="onSearch">搜索</view>
   </view>
 
-  <view wx:if="{{loading}}" class="empty-box">正在加载精选商品...</view>
-  <view wx:elif="{{products.length === 0}}" class="empty-box">暂无符合条件的商品</view>
-
-  <view wx:else class="product-grid">
-    <view
-      wx:for="{{products}}"
-      wx:key="id"
-      class="product-card"
-      data-id="{{item.id}}"
-      bindtap="goDetail"
+  <block wx:if="{{!activeKeyword}}">
+    <swiper
+      wx:if="{{homeConfig.bannerEnabled && bannerItems.length > 0}}"
+      class="hero-banner-swiper"
+      indicator-dots="{{bannerItems.length > 1}}"
+      autoplay="{{homeConfig.bannerAutoplay && bannerItems.length > 1}}"
+      circular="{{bannerItems.length > 1}}"
+      interval="{{homeConfig.bannerIntervalMs}}"
+      indicator-color="rgba(255, 255, 255, 0.35)"
+      indicator-active-color="#ffffff"
     >
-      <image class="product-cover" src="{{item.coverUrl}}" mode="aspectFill" />
-      <view class="product-info">
-        <view class="product-title">{{item.title}}</view>
-        <view wx:if="{{item.subtitle}}" class="product-sub muted">{{item.subtitle}}</view>
-        <view class="product-bottom">
-          <view class="price">
-            <text class="price-symbol">¥</text>{{item.minPriceText}}
+      <swiper-item wx:for="{{bannerItems}}" wx:key="id">
+        <view
+          class="hero-banner-card"
+          data-linktype="{{item.linkType}}"
+          data-productid="{{item.linkProductId}}"
+          bindtap="onBannerTap"
+        >
+          <view class="hero-banner-left">
+            <view class="hero-tag-row">
+              <text class="hero-tag">{{item.badgeText ? item.badgeText : '精选主推'}}</text>
+              <text wx:if="{{bannerItems.length > 1}}" class="hero-sub-hint">左右滑动切换</text>
+            </view>
+            <view class="hero-title">{{item.title}}</view>
+            <view wx:if="{{item.subtitle}}" class="hero-sub">{{item.subtitle}}</view>
+            <view class="hero-footer">
+              <text wx:if="{{item.priceText}}" class="hero-price">¥{{item.priceText}}</text>
+              <text wx:else class="hero-price">甄选推荐</text>
+              <text wx:if="{{item.linkType !== 'NONE'}}" class="hero-cta">
+                {{item.linkType === 'COUPONS' ? '去领券 ›' : '去看看 ›'}}
+              </text>
+            </view>
           </view>
-          <view class="muted">已售 {{item.salesCount}}</view>
+          <image class="hero-banner-img" src="{{item.imageUrl}}" mode="aspectFill" />
+        </view>
+      </swiper-item>
+    </swiper>
+
+    <view wx:if="{{homeConfig.showcaseEnabled && showcasePages.length > 0}}" class="showcase-card">
+      <view class="showcase-head">
+        <view class="showcase-head-left">
+          <text class="showcase-title">{{homeConfig.showcaseTitle}}</text>
+          <text wx:if="{{homeConfig.showcaseSubtitle}}" class="showcase-tip">{{homeConfig.showcaseSubtitle}}</text>
+        </view>
+        <view class="showcase-arrows">
+          <view
+            class="arrow-btn {{showcasePage <= 0 ? 'arrow-btn-disabled' : ''}}"
+            bindtap="onPrevShowcasePage"
+          >
+            ‹
+          </view>
+          <text class="showcase-page-num">{{showcasePage + 1}}/{{showcasePages.length}}</text>
+          <view
+            class="arrow-btn {{showcasePage >= showcasePages.length - 1 ? 'arrow-btn-disabled' : ''}}"
+            bindtap="onNextShowcasePage"
+          >
+            ›
+          </view>
+        </view>
+      </view>
+
+      <swiper
+        class="showcase-swiper"
+        current="{{showcasePage}}"
+        duration="280"
+        bindchange="onShowcaseSwiperChange"
+      >
+        <swiper-item wx:for="{{showcasePages}}" wx:for-item="group" wx:key="index">
+          <view class="{{homeConfig.showcaseColumns === 3 ? 'showcase-row-3' : 'showcase-row-4'}}">
+            <view
+              wx:for="{{group}}"
+              wx:key="id"
+              class="showcase-mini-item"
+              data-id="{{item.id}}"
+              bindtap="goDetail"
+            >
+              <image class="showcase-mini-cover" src="{{item.coverUrl}}" mode="aspectFill" />
+              <view class="showcase-mini-title">{{item.title}}</view>
+              <view class="showcase-mini-price">¥{{item.minPriceText}}</view>
+            </view>
+          </view>
+        </swiper-item>
+      </swiper>
+    </view>
+  </block>
+
+  <block wx:if="{{homeConfig.feedEnabled || activeKeyword}}">
+    <view wx:if="{{!activeKeyword && homeConfig.feedTitle}}" class="feed-section-head">
+      <text class="feed-section-title">{{homeConfig.feedTitle}}</text>
+    </view>
+
+    <view wx:if="{{loading}}" class="empty-box">正在加载精选商品...</view>
+    <view wx:elif="{{products.length === 0}}" class="empty-box">暂无符合条件的商品</view>
+
+    <view wx:else class="product-grid">
+      <view
+        wx:for="{{products}}"
+        wx:key="id"
+        class="product-card"
+        data-id="{{item.id}}"
+        bindtap="goDetail"
+      >
+        <image class="product-cover" src="{{item.coverUrl}}" mode="aspectFill" />
+        <view class="product-info">
+          <view class="product-title">{{item.title}}</view>
+          <view wx:if="{{item.subtitle}}" class="product-sub muted">{{item.subtitle}}</view>
+          <view class="product-bottom">
+            <view class="price">
+              <text class="price-symbol">¥</text>{{item.minPriceText}}
+            </view>
+            <view wx:if="{{homeConfig.showSalesCount}}" class="muted">已售 {{item.salesCount}}</view>
+          </view>
         </view>
       </view>
     </view>
-  </view>
 
-  <view wx:if="{{!loading && products.length > 0}}" class="empty-box" style="padding: 36rpx 0;">
-    {{loadingMore ? '正在加载更多...' : (hasMore ? '上拉加载更多' : '没有更多商品了')}}
-  </view>
+    <view wx:if="{{!loading && products.length > 0}}" class="empty-box" style="padding: 36rpx 0;">
+      {{loadingMore ? '正在加载更多...' : (hasMore ? '上拉加载更多' : '没有更多商品了')}}
+    </view>
+  </block>
 </view>

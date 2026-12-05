@@ -15,11 +15,13 @@ import { OrdersPage } from './pages/OrdersPage';
 import { ProductsPage } from './pages/ProductsPage';
 import { PromotionsPage } from './pages/PromotionsPage';
 import { ShippingRulesPage } from './pages/ShippingRulesPage';
+import { StorefrontPage } from './pages/StorefrontPage';
 import type { AdminProfile } from './types';
 
 type TabKey =
   | 'dashboard'
   | 'products'
+  | 'storefront'
   | 'shipping'
   | 'promotions'
   | 'members'
@@ -36,6 +38,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { key: 'dashboard', label: '运营看板', requiredPerm: 'dashboard:view' },
   { key: 'products', label: '商品管理', requiredPerm: 'products:manage' },
+  { key: 'storefront', label: '首页装修', requiredPerm: 'storefront:manage' },
   { key: 'shipping', label: '运费模板', requiredPerm: 'shipping:manage' },
   { key: 'promotions', label: '活动中心', requiredPerm: 'promotions:manage' },
   { key: 'members', label: '会员管理', requiredPerm: 'members:manage' },
@@ -173,6 +176,9 @@ export function App() {
         )}
         {activeTab === 'products' && profile.permissions.includes('products:manage') && (
           <ProductsPage canManageCategories={profile.permissions.includes('categories:manage')} />
+        )}
+        {activeTab === 'storefront' && profile.permissions.includes('storefront:manage') && (
+          <StorefrontPage />
         )}
         {activeTab === 'shipping' && profile.permissions.includes('shipping:manage') && (
           <ShippingRulesPage />

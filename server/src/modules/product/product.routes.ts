@@ -1,12 +1,10 @@
 import crypto from 'node:crypto';
-import fs from 'node:fs/promises';
-import path from 'node:path';
 import type { FastifyInstance } from 'fastify';
 import type { PrismaClient } from '@prisma/client';
 import { z } from 'zod';
 import type { AppConfig } from '../../config/env.js';
 import { AppError } from '../../lib/errors.js';
-import { validateUploadedImage } from '../../lib/image-validation.js';
+import { saveValidatedUploadedImage } from '../../lib/image-validation.js';
 import { parseStringArrayJson } from '../../lib/json.js';
 import { AuthService } from '../auth/auth.service.js';
 import { PricingService } from '../promotion/pricing.service.js';
@@ -39,6 +37,7 @@ const productBody = z
     galleryUrls: z.array(z.string().min(1)).default([]),
     descriptionHtml: z.string().default(''),
     status: z.enum(['ON_SALE', 'OFF_SALE']).default('ON_SALE'),
+    isFeatured: z.boolean().default(false),
     sortOrder: z.number().int().default(0),
     skus: z.array(skuInputSchema).min(1, '至少需要配置一个 SKU 规格')
   })
@@ -62,6 +61,7 @@ function formatProduct(product: {
   galleryUrls: string;
   descriptionHtml: string;
   status: string;
+  isFeatured: boolean;
   sortOrder: number;
   salesCount: number;
   createdAt: Date;
@@ -445,6 +445,7 @@ export function registerProductRoutes(
             galleryUrls: JSON.stringify(body.galleryUrls),
             descriptionHtml: body.descriptionHtml,
             status: body.status,
+            isFeatured: body.isFeatured,
             sortOrder: body.sortOrder
           }
         });
@@ -520,6 +521,7 @@ export function registerProductRoutes(
             galleryUrls: JSON.stringify(body.galleryUrls),
             descriptionHtml: body.descriptionHtml,
             status: body.status,
+            isFeatured: body.isFeatured,
             sortOrder: body.sortOrder
           }
         });
@@ -581,6 +583,26 @@ export function registerProductRoutes(
       });
 
       return formatProduct(updated);
+    }
+  );
+
+  // Admin: quickly toggle whether a product appears in home Banner showcase
+  app.put(
+    '/api/admin/products/:id/featured',
+    { preHandler: authService.requireAdminPermission('products:manage') },
+    async (request) => {
+      const params = z.object({ id: z.coerce.number().int().positive() }).parse(request.params);
+      const body = z.object({ isFeatured: z.boolean() }).parse(request.body);
+      const exists = await prisma.product.findUnique({ where: { id: params.id } });
+      if (!exists) {
+        throw new AppError(404, 'PRODUCT_NOT_FOUND', '商品不存在');
+      }
+      const updated = await prisma.product.update({
+        where: { id: params.id },
+        data: { isFeatured: body.isFeatured },
+        select: { id: true, isFeatured: true }
+      });
+      return updated;
     }
   );
 
@@ -652,13 +674,7 @@ export function registerProductRoutes(
       }
 
       const buffer = await file.toBuffer();
-      const ext = validateUploadedImage(file.filename, buffer);
-
-      const fileName = `${Date.now()}_${crypto.randomBytes(6).toString('hex')}${ext}`;
-      await fs.mkdir(uploadDir, { recursive: true });
-      await fs.writeFile(path.join(uploadDir, fileName), buffer);
-
-      return { url: `${config.baseUrl}/uploads/${fileName}` };
+      return saveValidatedUploadedImage(file.filename, buffer, uploadDir, config.baseUrl);
     }
   );
 }

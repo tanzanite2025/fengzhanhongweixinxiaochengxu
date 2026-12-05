@@ -1128,7 +1128,7 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     expect(activeActRes.statusCode).toBe(201);
 
-    // Public catalog with buyer auth shows effectivePriceCents = 4800 (8折 beats 9折 member price)
+    // Public catalog with buyer auth shows effectivePriceCents = 4320 (automatic cascade: 6000 * 0.9 member * 0.8 activity)
     const prodDetailRes = await app.inject({
       method: 'GET',
       url: `/api/products/${skuRow.productId}`,
@@ -1136,8 +1136,8 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     expect(prodDetailRes.statusCode).toBe(200);
     const pricedSku = prodDetailRes.json().skus.find((s: { id: number }) => s.id === skuId);
-    expect(pricedSku.effectivePriceCents).toBe(4800);
-    expect(pricedSku.appliedPriceRule).toBe('ACTIVITY_DISCOUNT');
+    expect(pricedSku.effectivePriceCents).toBe(4320);
+    expect(pricedSku.appliedPriceRule).toBe('STACKED');
 
     // 5. Create NEW_CUSTOMER coupon (minOrder 4000, amount off 1500)
     const newCouponTplRes = await app.inject({
@@ -1187,7 +1187,7 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     expect(claim2.statusCode).toBe(400);
     expect(claim2.json().code).toBe('COUPON_LIMIT_REACHED');
 
-    // 6. Preview & create order with coupon: 4800 items - 1500 coupon + 1000 shipping = 4300 total
+    // 6. Preview & create order with coupon: 4320 items - 1500 coupon + 1000 shipping = 3820 total
     const previewRes = await app.inject({
       method: 'POST',
       url: '/api/orders/preview',
@@ -1195,9 +1195,9 @@ describe('Physical Goods E-Commerce Core Flow', () => {
       payload: { addressId: freshAddressId, items: [{ skuId, quantity: 1 }], userCouponId }
     });
     expect(previewRes.statusCode).toBe(200);
-    expect(previewRes.json().itemsAmountCents).toBe(4800);
+    expect(previewRes.json().itemsAmountCents).toBe(4320);
     expect(previewRes.json().couponDiscountCents).toBe(1500);
-    expect(previewRes.json().totalAmountCents).toBe(4300);
+    expect(previewRes.json().totalAmountCents).toBe(3820);
 
     const orderCreateRes = await app.inject({
       method: 'POST',
@@ -1207,7 +1207,7 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     expect(orderCreateRes.statusCode).toBe(201);
     const createdOrderId = orderCreateRes.json().id as number;
-    expect(orderCreateRes.json().totalAmountCents).toBe(4300);
+    expect(orderCreateRes.json().totalAmountCents).toBe(3820);
 
     const usedCoupon = await prisma.userCoupon.findUniqueOrThrow({ where: { id: userCouponId } });
     expect(usedCoupon.status).toBe('USED');
@@ -1231,11 +1231,7 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     expect(order2Res.statusCode).toBe(201);
 
-    // Enable stacking on activity & assign explicit SKU member price 5000 -> 5000 * 0.8 = 4000
-    await prisma.productDiscountActivity.update({
-      where: { id: activeActRes.json().id },
-      data: { stackWithMemberPrice: true }
-    });
+    // Assign explicit SKU member price 5000 -> automatic cascade computes 5000 * 0.8 = 4000
     await app.inject({
       method: 'PUT',
       url: '/api/admin/member-prices',
@@ -1250,8 +1246,8 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     expect(stackedPreview.statusCode).toBe(200);
     expect(stackedPreview.json().itemsAmountCents).toBe(4000);
-    expect(stackedPreview.json().activityDiscountCents).toBe(1200);
-    expect(stackedPreview.json().memberDiscountCents).toBe(800);
+    expect(stackedPreview.json().memberDiscountCents).toBe(1000);
+    expect(stackedPreview.json().activityDiscountCents).toBe(1000);
 
     // 8. Enforce coupon discount cap on goods + WeChat Pay minimum 1 cent floor on free-shipping order
     const hugeTplRes = await app.inject({
@@ -1309,64 +1305,40 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     expect(floorPreview.json().totalAmountCents).toBe(1);
   });
 
-  it('supports configurable pricing priority rules (PERCENT_THEN_AMOUNT vs AMOUNT_THEN_PERCENT, EXCLUDE_ACTIVITY_ITEMS) and exposes SKU priceMatrix in admin products', async () => {
-    // 1. Compare PERCENT_THEN_AMOUNT (100 * 0.8 - 20 = 60) vs AMOUNT_THEN_PERCENT ((100 - 20) * 0.8 = 64) via simulator
-    const simPercentFirst = await app.inject({
+  it('applies unified automatic cascade (member base -> item discount -> coupon -> floor protection) and exposes SKU priceMatrix', async () => {
+    // 1. Exact scenario: original ¥500 (50000), member ¥450 (9000 bps / explicit), item 5% off (9500 bps)
+    // Member automatically gets 450 * (1 - 5%) = 427.50 (42750 cents), guest gets 500 * (1 - 5%) = 475.00 (47500 cents)
+    const simMemberCascade = await app.inject({
       method: 'POST',
       url: '/api/admin/promotions/simulate',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
-        originalPriceCents: 10000,
-        activityDiscountBps: 8000,
-        memberDiscountBps: 10000,
-        couponAmountOffCents: 2000,
-        rulesOverride: {
-          itemVsMemberMode: 'LOWEST_ONLY',
-          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
-          discountOrderMode: 'PERCENT_THEN_AMOUNT',
-          minPayRatioBps: 0
-        }
+        originalPriceCents: 50000,
+        memberDiscountBps: 9000,
+        activityDiscountBps: 9500,
+        couponAmountOffCents: 0
       }
     });
-    expect(simPercentFirst.statusCode).toBe(200);
-    expect(simPercentFirst.json().finalPayableCents).toBe(6000);
+    expect(simMemberCascade.statusCode).toBe(200);
+    expect(simMemberCascade.json().finalPayableCents).toBe(42750);
+    expect(simMemberCascade.json().memberDiscountCents).toBe(5000);
+    expect(simMemberCascade.json().activityDiscountCents).toBe(2250);
 
-    const simAmountFirst = await app.inject({
+    const simGuestCascade = await app.inject({
       method: 'POST',
       url: '/api/admin/promotions/simulate',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
-        originalPriceCents: 10000,
-        activityDiscountBps: 8000,
+        originalPriceCents: 50000,
         memberDiscountBps: 10000,
-        couponAmountOffCents: 2000,
-        rulesOverride: {
-          itemVsMemberMode: 'LOWEST_ONLY',
-          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
-          discountOrderMode: 'AMOUNT_THEN_PERCENT',
-          minPayRatioBps: 0
-        }
+        activityDiscountBps: 9500,
+        couponAmountOffCents: 0
       }
     });
-    expect(simAmountFirst.statusCode).toBe(200);
-    expect(simAmountFirst.json().finalPayableCents).toBe(6400);
+    expect(simGuestCascade.statusCode).toBe(200);
+    expect(simGuestCascade.json().finalPayableCents).toBe(47500);
 
-    // 2. Persist AMOUNT_THEN_PERCENT globally and verify real /api/orders/preview & admin /api/admin/products priceMatrix
-    const saveRulesRes = await app.inject({
-      method: 'PUT',
-      url: '/api/admin/promotions/pricing-rules',
-      headers: { authorization: `Bearer ${adminToken}` },
-      payload: {
-        itemVsMemberMode: 'LOWEST_ONLY',
-        couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
-        discountOrderMode: 'AMOUNT_THEN_PERCENT',
-        couponPriorityOrder: ['PERCENT_OFF', 'NEW_CUSTOMER', 'AMOUNT_OFF'],
-        minPayRatioBps: 0
-      }
-    });
-    expect(saveRulesRes.statusCode).toBe(200);
-
-    // Create a clean 10000-cent product with 80% discount & claim a 2000-cent general coupon
+    // 2. Create a clean 10000-cent product with 80% discount & claim a 2000-cent general coupon -> 10000 * 0.8 - 2000 = 6000
     const cat = await prisma.category.findFirstOrThrow();
     const rule = await prisma.shippingRule.findFirstOrThrow();
     const p100Res = await app.inject({
@@ -1396,7 +1368,6 @@ describe('Physical Goods E-Commerce Core Flow', () => {
         title: '百元8折测试',
         startAt: hourAgo,
         endAt: hourLater,
-        stackWithMemberPrice: false,
         items: [{ productId: p100.id, skuId: p100SkuId, discountType: 'PERCENT_OFF', discountBps: 8000 }]
       }
     });
@@ -1426,8 +1397,7 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     });
     const userCoupon20Id = claimed20.json().id as number;
 
-    // Preview under AMOUNT_THEN_PERCENT: (10000 - 2000) * 0.8 = 6400 merchandise + 1000 shipping (<10000 threshold) = 7400
-    const amtFirstOrderPreview = await app.inject({
+    const autoPreview = await app.inject({
       method: 'POST',
       url: '/api/orders/preview',
       headers: { authorization: `Bearer ${userToken}` },
@@ -1437,12 +1407,9 @@ describe('Physical Goods E-Commerce Core Flow', () => {
         userCouponId: userCoupon20Id
       }
     });
-    expect(amtFirstOrderPreview.statusCode).toBe(200);
-    expect(amtFirstOrderPreview.json().itemsAmountCents - amtFirstOrderPreview.json().couponDiscountCents).toBe(
-      6400
-    );
+    expect(autoPreview.statusCode).toBe(200);
+    expect(autoPreview.json().itemsAmountCents - autoPreview.json().couponDiscountCents).toBe(6000);
 
-    // Admin GET /api/admin/products exposes priceMatrix with guestPriceCents=8000 and bestCouponPreview
     const adminProdsRes = await app.inject({
       method: 'GET',
       url: '/api/admin/products',
@@ -1453,22 +1420,20 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     const matrix = matchedProd.skus[0].priceMatrix;
     expect(matrix.originalPriceCents).toBe(10000);
     expect(matrix.guestPriceCents).toBe(8000);
-    expect(matrix.bestCouponPreview.finalPriceCents).toBe(6400);
+    // GOLD_VIP (9折) * 8折 = 7200, minus 2000 coupon = 5200
+    expect(matrix.bestCouponPreview.finalPriceCents).toBe(5200);
 
-    // 3. Switch to EXCLUDE_ACTIVITY_ITEMS: coupon on activity-discounted SKU must be blocked
-    await app.inject({
+    // 3. Configure minPayRatioBps = 7000 (70% floor) -> prevents coupon reducing below 7000
+    const floorRuleRes = await app.inject({
       method: 'PUT',
       url: '/api/admin/promotions/pricing-rules',
       headers: { authorization: `Bearer ${adminToken}` },
-      payload: {
-        itemVsMemberMode: 'LOWEST_ONLY',
-        couponStackPolicy: 'EXCLUDE_ACTIVITY_ITEMS',
-        discountOrderMode: 'PERCENT_THEN_AMOUNT',
-        couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
-        minPayRatioBps: 0
-      }
+      payload: { minPayRatioBps: 7000 }
     });
-    const blockedCouponPreview = await app.inject({
+    expect(floorRuleRes.statusCode).toBe(200);
+    expect(floorRuleRes.json().minPayRatioBps).toBe(7000);
+
+    const flooredPreview = await app.inject({
       method: 'POST',
       url: '/api/orders/preview',
       headers: { authorization: `Bearer ${userToken}` },
@@ -1478,8 +1443,18 @@ describe('Physical Goods E-Commerce Core Flow', () => {
         userCouponId: userCoupon20Id
       }
     });
-    expect(blockedCouponPreview.statusCode).toBe(400);
-    expect(blockedCouponPreview.json().code).toBe('COUPON_EXCLUDED_BY_ACTIVITY');
+    expect(flooredPreview.statusCode).toBe(200);
+    expect(
+      flooredPreview.json().itemsAmountCents - flooredPreview.json().couponDiscountCents
+    ).toBe(7000);
+
+    // Reset minPayRatioBps back to 0 for subsequent tests
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/promotions/pricing-rules',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { minPayRatioBps: 0 }
+    });
   });
 
   it('supports SKU costPriceCents loss detection without leaking to public storefront and simulates real SKU + multi-coupon priority', async () => {
@@ -1585,16 +1560,12 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     const pctCouponId = pctCpnRes.json().id as number;
     const newCustCouponId = newCustCpnRes.json().id as number;
 
-    // Reset saved rules to ALLOW_WITH_DISCOUNTS so priceMatrix checks coupon stacking
+    // Reset floor protection to 0 so priceMatrix checks full coupon stacking
     await app.inject({
       method: 'PUT',
       url: '/api/admin/promotions/pricing-rules',
       headers: { authorization: `Bearer ${adminToken}` },
       payload: {
-        itemVsMemberMode: 'LOWEST_ONLY',
-        couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
-        discountOrderMode: 'PERCENT_THEN_AMOUNT',
-        couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
         minPayRatioBps: 0
       }
     });
@@ -1610,8 +1581,9 @@ describe('Physical Goods E-Commerce Core Flow', () => {
     expect(adminProd.skus[0].costPriceCents).toBe(7000);
     expect(adminProd.skus[0].priceMatrix.guestPriceCents).toBe(8000);
     expect(adminProd.skus[0].priceMatrix.guestProfitCents).toBe(1000);
-    expect(adminProd.skus[0].priceMatrix.bestCouponPreview.finalPriceCents).toBe(5000);
-    expect(adminProd.skus[0].priceMatrix.bestCouponPreview.profitCents).toBe(-2000);
+    // GOLD_VIP (9折) * 8折 = 7200, minus 新客30元券 = 4200 (loss -2800 vs 7000 cost)
+    expect(adminProd.skus[0].priceMatrix.bestCouponPreview.finalPriceCents).toBe(4200);
+    expect(adminProd.skus[0].priceMatrix.bestCouponPreview.profitCents).toBe(-2800);
 
     // Real-SKU multi-coupon simulation as NEW_CUSTOMER -> picks 新客立减30元券 -> ¥50 payable, -¥20 loss
     const simLossRes = await app.inject({
@@ -1625,10 +1597,6 @@ describe('Physical Goods E-Commerce Core Flow', () => {
         selectedCouponTemplateIds: [pctCouponId, newCustCouponId],
         isNewCustomer: true,
         rulesOverride: {
-          itemVsMemberMode: 'LOWEST_ONLY',
-          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
-          discountOrderMode: 'PERCENT_THEN_AMOUNT',
-          couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
           minPayRatioBps: 0
         }
       }
@@ -1655,10 +1623,6 @@ describe('Physical Goods E-Commerce Core Flow', () => {
         selectedCouponTemplateIds: [pctCouponId, newCustCouponId],
         isNewCustomer: false,
         rulesOverride: {
-          itemVsMemberMode: 'LOWEST_ONLY',
-          couponStackPolicy: 'ALLOW_WITH_DISCOUNTS',
-          discountOrderMode: 'PERCENT_THEN_AMOUNT',
-          couponPriorityOrder: ['NEW_CUSTOMER', 'PERCENT_OFF', 'AMOUNT_OFF'],
           minPayRatioBps: 0
         }
       }
@@ -2587,5 +2551,237 @@ describe('Physical Goods E-Commerce Core Flow', () => {
       headers: { authorization: `Bearer ${memberOnlyToken}` }
     });
     expect(safeDelete.statusCode).toBe(200);
+  });
+
+  it('supports home Banner showcase endpoint, isFeatured toggles, fallback auto-bestsellers, and hides off-sale featured items', async () => {
+    const cat = await prisma.category.findFirstOrThrow({ where: { isActive: true } });
+    const rule = await prisma.shippingRule.findFirstOrThrow();
+
+    // Ensure clean baseline with no manually featured products -> AUTO_BESTSELLERS fallback
+    await prisma.product.updateMany({ data: { isFeatured: false } });
+    const autoShowcaseRes = await app.inject({
+      method: 'GET',
+      url: '/api/home/showcase'
+    });
+    expect(autoShowcaseRes.statusCode).toBe(200);
+    expect(autoShowcaseRes.json().mode).toBe('AUTO_BESTSELLERS');
+    expect(autoShowcaseRes.json().items.length).toBeGreaterThan(0);
+
+    // Create 2 products: one featured ON_SALE, one featured OFF_SALE
+    const featuredOnRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: rule.id,
+        title: '首页精选Banner主推款',
+        coverUrl: 'https://example.com/featured-on.jpg',
+        status: 'ON_SALE',
+        isFeatured: true,
+        skus: [{ skuCode: '', specName: '主推规格', priceCents: 18800, stock: 10, isActive: true }]
+      }
+    });
+    expect(featuredOnRes.statusCode).toBe(201);
+    const featuredOnId = featuredOnRes.json().id as number;
+    expect(featuredOnRes.json().isFeatured).toBe(true);
+
+    const featuredOffRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        categoryId: cat.id,
+        shippingRuleId: rule.id,
+        title: '已下架隐藏Banner款',
+        coverUrl: 'https://example.com/featured-off.jpg',
+        status: 'OFF_SALE',
+        isFeatured: true,
+        skus: [{ skuCode: '', specName: '下架规格', priceCents: 9900, stock: 5, isActive: true }]
+      }
+    });
+    expect(featuredOffRes.statusCode).toBe(201);
+
+    // Non-product operator cannot toggle featured
+    const promoOpLogin = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/login',
+      payload: { username: 'promo_only_op', password: 'PromoOp@2026' }
+    });
+    const noPermToggle = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/products/${featuredOnId}/featured`,
+      headers: { authorization: `Bearer ${promoOpLogin.json().token}` },
+      payload: { isFeatured: false }
+    });
+    expect(noPermToggle.statusCode).toBe(403);
+
+    // Showcase returns only ON_SALE featured product under FEATURED mode
+    const featuredShowcaseRes = await app.inject({
+      method: 'GET',
+      url: '/api/home/showcase'
+    });
+    expect(featuredShowcaseRes.statusCode).toBe(200);
+    expect(featuredShowcaseRes.json().mode).toBe('FEATURED');
+    expect(featuredShowcaseRes.json().items).toHaveLength(1);
+    expect(featuredShowcaseRes.json().items[0].id).toBe(featuredOnId);
+    expect(featuredShowcaseRes.json().items[0].skus[0].effectivePriceCents).toBe(18800);
+
+    // Admin toggles featured off -> falls back cleanly to AUTO_BESTSELLERS
+    const toggleOffRes = await app.inject({
+      method: 'PUT',
+      url: `/api/admin/products/${featuredOnId}/featured`,
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: { isFeatured: false }
+    });
+    expect(toggleOffRes.statusCode).toBe(200);
+    expect(toggleOffRes.json().isFeatured).toBe(false);
+
+    // Storefront Domain: RBAC isolation, custom banners, and manual showcase ordering
+    const sfOperatorRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/users',
+      headers: { authorization: `Bearer ${adminToken}` },
+      payload: {
+        username: 'storefront_op',
+        password: 'StorefrontOp@1',
+        displayName: '首页装修专员',
+        role: 'OPERATOR',
+        permissions: ['storefront:manage']
+      }
+    });
+    expect(sfOperatorRes.statusCode).toBe(201);
+
+    const sfLoginRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/auth/login',
+      payload: { username: 'storefront_op', password: 'StorefrontOp@1' }
+    });
+    const sfToken = sfLoginRes.json().token as string;
+
+    // promo_only_op cannot access storefront config; storefront_op cannot access /api/admin/products
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/admin/storefront/config',
+          headers: { authorization: `Bearer ${promoOpLogin.json().token}` }
+        })
+      ).statusCode
+    ).toBe(403);
+    expect(
+      (
+        await app.inject({
+          method: 'GET',
+          url: '/api/admin/products',
+          headers: { authorization: `Bearer ${sfToken}` }
+        })
+      ).statusCode
+    ).toBe(403);
+    const sfProdsRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/storefront/products',
+      headers: { authorization: `Bearer ${sfToken}` }
+    });
+    expect(sfProdsRes.statusCode).toBe(200);
+    expect(sfProdsRes.json().length).toBeGreaterThanOrEqual(2);
+
+    // Create custom banner linking to featuredOnId -> home showcase switches to CUSTOM_BANNERS
+    const bannerCreateRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/storefront/banners',
+      headers: { authorization: `Bearer ${sfToken}` },
+      payload: {
+        title: '自定义春季Banner主推',
+        subtitle: '限时直降推荐',
+        badgeText: '店铺特荐',
+        imageUrl: 'https://example.com/custom-banner.jpg',
+        linkType: 'PRODUCT',
+        linkProductId: featuredOnId,
+        sortOrder: 200,
+        isActive: true
+      }
+    });
+    expect(bannerCreateRes.statusCode).toBe(201);
+    const bannerId = bannerCreateRes.json().id as number;
+
+    // Update storefront config to MANUAL ordering + 3 columns + custom section titles
+    const otherOnSaleId = sfProdsRes
+      .json()
+      .find((p: { id: number }) => p.id !== featuredOnId).id as number;
+    const cfgUpdateRes = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/storefront/config',
+      headers: { authorization: `Bearer ${sfToken}` },
+      payload: {
+        bannerEnabled: true,
+        bannerAutoplay: false,
+        bannerIntervalMs: 3000,
+        showcaseEnabled: true,
+        showcaseTitle: '镇店热销横滑',
+        showcaseSubtitle: '点箭头翻页',
+        showcaseSource: 'MANUAL',
+        showcaseProductIds: [otherOnSaleId, featuredOnId],
+        showcaseColumns: 3,
+        showcaseLimit: 12,
+        feedEnabled: true,
+        feedTitle: '全部茶器好物',
+        showSalesCount: false
+      }
+    });
+    expect(cfgUpdateRes.statusCode).toBe(200);
+
+    const customHomeRes = await app.inject({
+      method: 'GET',
+      url: '/api/home/showcase'
+    });
+    expect(customHomeRes.statusCode).toBe(200);
+    expect(customHomeRes.json().mode).toBe('CUSTOM_BANNERS');
+    expect(customHomeRes.json().config.showcaseTitle).toBe('镇店热销横滑');
+    expect(customHomeRes.json().config.showcaseColumns).toBe(3);
+    expect(customHomeRes.json().config.showSalesCount).toBe(false);
+    expect(customHomeRes.json().banners).toHaveLength(1);
+    expect(customHomeRes.json().banners[0].priceCents).toBe(18800);
+    expect(customHomeRes.json().items.map((i: { id: number }) => i.id)).toEqual([
+      otherOnSaleId,
+      featuredOnId
+    ]);
+
+    // Delete banner & disable banner module cleanly
+    const delBannerRes = await app.inject({
+      method: 'DELETE',
+      url: `/api/admin/storefront/banners/${bannerId}`,
+      headers: { authorization: `Bearer ${sfToken}` }
+    });
+    expect(delBannerRes.statusCode).toBe(200);
+
+    await app.inject({
+      method: 'PUT',
+      url: '/api/admin/storefront/config',
+      headers: { authorization: `Bearer ${sfToken}` },
+      payload: {
+        bannerEnabled: false,
+        bannerAutoplay: true,
+        bannerIntervalMs: 4500,
+        showcaseEnabled: true,
+        showcaseTitle: '热销好物橱窗',
+        showcaseSubtitle: '左右滑 / 点箭头',
+        showcaseSource: 'AUTO_FEATURED',
+        showcaseProductIds: [],
+        showcaseColumns: 4,
+        showcaseLimit: 12,
+        feedEnabled: true,
+        feedTitle: '全部精选好物',
+        showSalesCount: true
+      }
+    });
+
+    const hiddenBannerRes = await app.inject({
+      method: 'GET',
+      url: '/api/home/showcase'
+    });
+    expect(hiddenBannerRes.statusCode).toBe(200);
+    expect(hiddenBannerRes.json().banners).toHaveLength(0);
+    expect(hiddenBannerRes.json().config.showcaseColumns).toBe(4);
   });
 });
